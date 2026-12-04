@@ -14,6 +14,7 @@ import { supabase, supabaseAdmin, supabaseReady } from '../config/supabase'
 import { processExcelFile } from '../utils/dataProcessor'
 import { cacheGet, cacheSet, cacheDel, SALES_CACHE_KEY } from '../utils/salesCache'
 import { deleteSalesChunked } from '../utils/salesDelete'
+import { shouldSyncStorageToDb } from '../utils/salesSync'
 
 const storageReader  = supabaseAdmin || supabase
 const STORAGE_BUCKET = 'sales-files'
@@ -349,12 +350,14 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
   async function loadCloudFiles() {
     try {
       setSyncing(true)
+      let dbStamp = null   // 資料庫戳記；連不上資料庫時維持 null（決定後備載入後要不要寫回資料庫）
 
       // ① 嘗試從 DB 讀取（本地快取優先 → 戳記比對 → 壓縮 RPC → 舊版分頁 fallback）
       if (supabaseReady) {
         setSyncStatus('讀取本地快取…')
         const cached = await cacheGet(SALES_CACHE_KEY)
         const stamp  = await fetchDbStamp()
+        dbStamp = stamp
 
         // 快取有效（戳記一致）→ 秒開，結束
         if (cached?.rows?.length && stamp &&
@@ -438,6 +441,7 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
 
       setCloudFiles(excelFiles.map(f => ({ name: f.name, path: sharedPath(f.name) })))
 
+      let storageFallbackOnly = false   // 後備載入但沒有寫回資料庫（資料庫有資料、只是這次讀不到）
       const allRows = []
       const perFile = []            // 每個檔案各自的資料列，供背景同步至 DB（依 source_file 冪等）
       const failedFiles = []
@@ -479,18 +483,26 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
       if (allRows.length) {
         onDataLoadedRef.current?.(allRows, loadedFileNames)
 
-        // 將 Storage 資料同步至 DB（背景執行，不阻塞 UI），每個檔案各自冪等匯入
-        ;(async () => {
-          for (const pf of perFile) {
-            try { await importRowsToDb(pf.rows, pf.name) }
-            catch (e) { console.warn(`[loadCloudFiles] 同步 ${pf.name} 至 DB 失敗:`, e.message) }
-          }
-        })()
+        // 將 Storage 資料同步至 DB（背景執行，不阻塞 UI），每個檔案各自冪等匯入。
+        // 只在資料庫確定是空的時候做；資料庫有資料但這次讀取失敗時不可重匯（見 utils/salesSync.js）
+        if (shouldSyncStorageToDb(dbStamp)) {
+          ;(async () => {
+            for (const pf of perFile) {
+              try { await importRowsToDb(pf.rows, pf.name) }
+              catch (e) { console.warn(`[loadCloudFiles] 同步 ${pf.name} 至 DB 失敗:`, e.message) }
+            }
+          })()
+        } else {
+          storageFallbackOnly = true
+        }
       }
 
       if (failedFiles.length) {
         const failMsg = failedFiles.map(f => `${f.name}（${f.reason}）`).join('、')
         setSyncStatus(`⚠️ ${failedFiles.length} 個檔案載入失敗：${failMsg}`)
+        setTimeout(() => setSyncStatus(''), 10000)
+      } else if (allRows.length && storageFallbackOnly) {
+        setSyncStatus(`⚠️ 資料庫暫時讀不到，目前顯示雲端檔案的 ${allRows.length.toLocaleString()} 筆資料（未寫回資料庫）；稍後重新整理即可`)
         setTimeout(() => setSyncStatus(''), 10000)
       } else if (allRows.length) {
         setSyncStatus(`✓ 已從雲端載入 ${allRows.length.toLocaleString()} 筆資料`)

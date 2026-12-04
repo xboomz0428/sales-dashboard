@@ -40,6 +40,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
   const [files, setFiles] = useState(null)   // null = 載入中
   const [busy, setBusy] = useState(null)     // 檔名 = 該列操作中
   const [msg, setMsg] = useState(null)
+  const [loadFailed, setLoadFailed] = useState(false)   // 清單讀取失敗：資料庫內容不明，不可顯示成「沒有資料」
   const client = clientProp || supabaseAdmin || supabase
 
   const load = useCallback(async () => {
@@ -48,8 +49,10 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
     if (error) {
       const busyDb = /timeout|timed out|canceling statement/i.test(String(error.message || ''))
       setMsg({ ok: false, text: '讀取失敗：' + error.message + (busyDb ? '（資料庫正忙，請稍等幾秒再按「重新整理清單」）' : '') })
+      setLoadFailed(true)
       setFiles([]); return
     }
+    setLoadFailed(false)
     setMsg(m => (m && !m.ok ? null : m))
     setFiles(data || [])
   }, [client])
@@ -110,7 +113,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
         <div>
           <h3 className="text-base font-bold text-gray-800 dark:text-gray-100">🗃️ 資料庫資料管理（sales_data）</h3>
           <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
-            資料庫實際儲存的銷售資料，共 {totalRows.toLocaleString()} 筆。新增資料請用上方「＋新增檔案」上傳（會自動寫入資料庫）
+            資料庫實際儲存的銷售資料，{loadFailed ? '筆數讀取失敗（不是 0 筆）' : `共 ${totalRows.toLocaleString()} 筆`}。新增資料請用上方「＋新增檔案」上傳（會自動寫入資料庫）
           </p>
         </div>
         <button onClick={load}
@@ -135,6 +138,8 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
       <div className="overflow-x-auto mt-3">
         {files == null ? (
           <p className="text-sm text-gray-400 py-6 text-center">載入中…</p>
+        ) : loadFailed ? (
+          <p className="text-sm text-amber-600 dark:text-amber-400 py-6 text-center font-semibold">清單讀取失敗，資料庫裡的資料都還在。請不要重新上傳檔案，稍等幾秒後按「重新整理清單」。</p>
         ) : !files.length ? (
           <p className="text-sm text-gray-400 py-6 text-center">資料庫目前沒有銷售資料，請上傳檔案</p>
         ) : (
