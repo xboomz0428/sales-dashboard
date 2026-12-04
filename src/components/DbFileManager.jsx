@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase, supabaseAdmin } from '../config/supabase'
 import { cacheDel, SALES_CACHE_KEY } from '../utils/salesCache'
+import { deleteSalesChunked } from '../utils/salesDelete'
 
 /**
  * 資料庫資料管理 — 顯示 sales_data 實際內容（依檔案分組），可刪除
  * ・每列：檔名、筆數、日期範圍、金額、批次數
- * ・批次數 > 1 = 上傳中斷留下的重複資料 → 紅色警示＋「清理重複」一鍵保留最新批次
- * ・刪除採分段刪（id 區間循環），不會逾時
+ * ・批次數 > 1 = 上傳中斷留下的重複資料 → 紅色警示＋「清理重複」保留筆數最多的批次（同筆數取最新）
+ *   不保留「最新批次」：中斷留下的最新批次可能是殘缺的，保留它會刪掉完整的那批
+ * ・刪除採分段刪（id 區間循環，逾時自動縮小區間重試）
  * ・新增資料＝上方「＋新增檔案」上傳（上傳會自動寫入資料庫）
  */
 const fmtW = v => {
@@ -17,39 +19,38 @@ const fmtW = v => {
 }
 const STORAGE_BUCKET = 'sales-files'
 
-// 分段刪除（同 useCloudData 的策略；extraFilter 用於「清理重複批次」）
-async function deleteChunked(client, sourceFile, keepBatch = null) {
-  const ID_WINDOW = 20000
-  const applyFilter = (q) => {
-    q = q.eq('source_file', sourceFile)
-    if (keepBatch != null) q = q.or(`import_batch.is.null,import_batch.neq.${keepBatch}`)
-    return q
-  }
-  let deleted = 0
-  while (true) {
-    const { data, error } = await applyFilter(
-      client.from('sales_data').select('id').order('id', { ascending: true }).limit(1))
-    if (error) throw error
-    if (!data?.length) break
-    const startId = data[0].id
-    const { error: dErr } = await applyFilter(
-      client.from('sales_data').delete().gte('id', startId).lt('id', startId + ID_WINDOW))
-    if (dErr) throw dErr
-    deleted += 1
-  }
-  return deleted
+/**
+ * 清理重複時要保留的批次與各批次明細。
+ * 函式有回 keep_batch 欄位就以它為準——null 代表資料庫端判斷不出哪一批才完整（例如未標記批次的列比任何批次都多），不可自動清理；
+ * 只有舊版函式（沒有 keep_batch 欄位）才退回 latest_batch。批次 0＝未標記批次，不是可保留的對象。
+ */
+function dedupPlan(f) {
+  const keep = 'keep_batch' in f ? f.keep_batch : f.latest_batch
+  const valid = keep != null && Number(keep) > 0
+  const detail = Array.isArray(f.batch_detail) ? f.batch_detail : []
+  const kept = valid ? detail.find(b => Number(b.batch) === Number(keep)) : null
+  const removeRows = valid ? detail.filter(b => Number(b.batch) !== Number(keep)).reduce((n, b) => n + Number(b.rows), 0) : 0
+  // 保留的批次若沒涵蓋全部日期範圍，代表被刪的批次裡有它沒有的資料
+  const gap = !!kept && (String(kept.min_date) > String(f.min_date) || String(kept.max_date) < String(f.max_date))
+  return { keep, valid, detail, kept, removeRows, gap }
 }
+const batchRowsLabel = (b) => `${Number(b.rows).toLocaleString()} 筆${Number(b.batch) > 0 ? '' : '（未標記批次）'}　${b.min_date} ~ ${b.max_date}`
 
-export default function DbFileManager({ canManage = true }) {
+export default function DbFileManager({ canManage = true, client: clientProp = null }) {
   const [files, setFiles] = useState(null)   // null = 載入中
   const [busy, setBusy] = useState(null)     // 檔名 = 該列操作中
   const [msg, setMsg] = useState(null)
-  const client = supabaseAdmin || supabase
+  const client = clientProp || supabaseAdmin || supabase
 
   const load = useCallback(async () => {
     if (!client) { setFiles([]); return }
     const { data, error } = await client.rpc('get_sales_files')
-    if (error) { setMsg({ ok: false, text: '讀取失敗：' + error.message }); setFiles([]); return }
+    if (error) {
+      const busyDb = /timeout|timed out|canceling statement/i.test(String(error.message || ''))
+      setMsg({ ok: false, text: '讀取失敗：' + error.message + (busyDb ? '（資料庫正忙，請稍等幾秒再按「重新整理清單」）' : '') })
+      setFiles([]); return
+    }
+    setMsg(m => (m && !m.ok ? null : m))
     setFiles(data || [])
   }, [client])
 
@@ -66,7 +67,7 @@ export default function DbFileManager({ canManage = true }) {
     if (!window.confirm(`再次確認：真的要刪除「${f.source_file}」？`)) return
     setBusy(f.source_file); setMsg(null)
     try {
-      await deleteChunked(client, f.source_file)
+      await deleteSalesChunked(client, f.source_file, {})
       try {
         await client.storage.from(STORAGE_BUCKET).remove([
           `shared/${f.source_file}`, `shared/${f.source_file}.rows.json`,
@@ -79,16 +80,24 @@ export default function DbFileManager({ canManage = true }) {
     } finally { setBusy(null) }
   }
 
-  // 清理重複批次：只保留最新批次
+  // 清理重複批次：保留筆數最多的批次（同筆數取最新），其餘刪除
   const handleDedup = async (f) => {
-    if (!window.confirm(`「${f.source_file}」有 ${f.batches} 個批次（重複資料）。\n清理後只保留最新批次，確定執行？`)) return
+    const { keep, valid, detail, removeRows, gap } = dedupPlan(f)
+    if (!valid) {
+      setMsg({ ok: false, text: `「${f.source_file}」無法自動判斷要保留哪個批次（含未標記批次的資料：${detail.map(batchRowsLabel).join('；') || '無明細'}），沒有執行清理。請先確認哪一批才是完整資料。` })
+      return
+    }
+    const lines = detail.map(b => `${Number(b.batch) === Number(keep) ? '✔ 保留' : '✖ 刪除'}　${batchRowsLabel(b)}`).join('\n')
+    const warn = gap ? '\n\n⚠ 保留的批次沒有涵蓋全部日期範圍，被刪除的批次裡可能有它沒有的資料。請先確認再執行。' : ''
+    if (!window.confirm(`「${f.source_file}」有 ${f.batches} 個批次（重複資料）。\n清理後保留筆數最多的一批（同筆數取最新），其餘刪除${removeRows ? `，共刪 ${removeRows.toLocaleString()} 筆` : ''}：\n\n${lines}${warn}\n\n確定執行？`)) return
     setBusy(f.source_file); setMsg(null)
     try {
-      await deleteChunked(client, f.source_file, f.latest_batch)
+      await deleteSalesChunked(client, f.source_file, { keepBatch: keep })
       await afterChange()
       setMsg({ ok: true, text: `已清理「${f.source_file}」的重複批次。重新整理頁面後圖表就會更新。` })
     } catch (e) {
-      setMsg({ ok: false, text: `清理失敗：${e.message}` })
+      try { await load() } catch { /* 清單重讀失敗不影響訊息 */ }
+      setMsg({ ok: false, text: `清理失敗：${e.message}（已刪除的部分不影響保留的批次，可再按一次繼續）` })
     } finally { setBusy(null) }
   }
 
@@ -152,7 +161,8 @@ export default function DbFileManager({ canManage = true }) {
                     <td className="py-2.5 px-2 text-right font-mono text-gray-600 dark:text-gray-300">{fmtW(Number(f.subtotal))}</td>
                     <td className="py-2.5 px-2 text-center">
                       {dup
-                        ? <span className="text-xs px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-400">⚠️ {f.batches} 份</span>
+                        ? <span className="text-xs px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-400"
+                            title={dedupPlan(f).detail.map(batchRowsLabel).join('｜')}>⚠️ {f.batches} 份</span>
                         : <span className="text-xs text-gray-400">1</span>}
                     </td>
                     {canManage && (

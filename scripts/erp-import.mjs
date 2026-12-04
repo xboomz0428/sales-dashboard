@@ -21,6 +21,7 @@ import { basename, resolve, dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { createClient } from '@supabase/supabase-js'
 import { parseBuffer } from '../src/utils/excelCore.js'
+import { deleteSalesChunked } from '../src/utils/salesDelete.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -107,8 +108,10 @@ const toDb = (r) => ({
   source_file: sourceFile, import_batch: batch,
 })
 
+// 單一 DELETE 刪上萬列會逾時（逾時就會留下殘缺批次），一律分段刪
 async function rollback() {
-  await supabase.from('sales_data').delete().eq('source_file', sourceFile).eq('import_batch', batch)
+  try { await deleteSalesChunked(supabase, sourceFile, { eqBatch: batch }) }
+  catch (e) { console.error(`⚠️ 還原本批次失敗：${e.message}。資料庫可能殘留批次 ${batch}，請到「工具 → 資料庫管理」清理重複。`) }
 }
 
 console.log(`⬆️  寫入資料庫（批次 ${batch}）…`)
@@ -139,13 +142,12 @@ console.log(`✅ 驗證通過：資料庫實得 ${count.toLocaleString()} 筆`)
 
 // 刪除舊資料
 if (replaceAll) {
-  const { error } = await supabase.from('sales_data').delete().neq('import_batch', batch)
-  if (error) { console.error(`❌ 清除舊資料失敗：${error.message}`); process.exit(1) }
+  try { await deleteSalesChunked(supabase, null, { neqBatch: batch }) }
+  catch (error) { console.error(`❌ 清除舊資料失敗：${error.message}（新批次已寫入，舊資料未清完，請到「工具 → 資料庫管理」清理重複）`); process.exit(1) }
   console.log('🧹 已清除本批次以外的所有舊資料（--replace-all）')
 } else {
-  const { error } = await supabase.from('sales_data').delete()
-    .eq('source_file', sourceFile).neq('import_batch', batch)
-  if (error) { console.error(`❌ 清除同檔舊批次失敗：${error.message}`); process.exit(1) }
+  try { await deleteSalesChunked(supabase, sourceFile, { neqBatch: batch }) }
+  catch (error) { console.error(`❌ 清除同檔舊批次失敗：${error.message}（新批次已寫入，舊批次未清完，請到「工具 → 資料庫管理」清理重複）`); process.exit(1) }
   console.log(`🧹 已清除「${sourceFile}」的舊批次資料`)
 }
 

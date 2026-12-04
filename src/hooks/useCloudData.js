@@ -13,6 +13,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase, supabaseAdmin, supabaseReady } from '../config/supabase'
 import { processExcelFile } from '../utils/dataProcessor'
 import { cacheGet, cacheSet, cacheDel, SALES_CACHE_KEY } from '../utils/salesCache'
+import { deleteSalesChunked } from '../utils/salesDelete'
 
 const storageReader  = supabaseAdmin || supabase
 const STORAGE_BUCKET = 'sales-files'
@@ -252,25 +253,9 @@ async function loadRowsFromDb() {
 //   3. 確認新資料到位後，才刪除同一檔案的「舊批次」資料
 // 這樣就算插入到一半失敗，舊資料仍完整存在，重新上傳即可恢復。
 // 分段刪除：大量刪除單一語句會逾時（14 萬列 > statement_timeout），
-// 改成「找最小 id → 刪一段 id 區間」循環，每一刀都很小、不會逾時。
+// 改成「找最小 id → 刪一段 id 區間」循環；逾時會自動把區間減半重試（見 utils/salesDelete.js）。
 async function deleteBatchChunked(client, sourceFile, { eqBatch, neqBatch } = {}) {
-  const ID_WINDOW = 20000
-  while (true) {
-    let probe = client.from(DB_TABLE).select('id').eq('source_file', sourceFile)
-      .order('id', { ascending: true }).limit(1)
-    if (eqBatch  !== undefined) probe = eqBatch === null ? probe.is('import_batch', null) : probe.eq('import_batch', eqBatch)
-    if (neqBatch !== undefined) probe = probe.neq('import_batch', neqBatch)
-    const { data, error } = await probe
-    if (error) throw error
-    if (!data?.length) break
-    const startId = data[0].id
-    let del = client.from(DB_TABLE).delete().eq('source_file', sourceFile)
-      .gte('id', startId).lt('id', startId + ID_WINDOW)
-    if (eqBatch  !== undefined) del = eqBatch === null ? del.is('import_batch', null) : del.eq('import_batch', eqBatch)
-    if (neqBatch !== undefined) del = del.neq('import_batch', neqBatch)
-    const { error: dErr } = await del
-    if (dErr) throw dErr
-  }
+  await deleteSalesChunked(client, sourceFile, { eqBatch, neqBatch, table: DB_TABLE })
 }
 
 async function importRowsToDb(rows, sourceFile, onProgress) {
