@@ -1,5 +1,10 @@
 # 更新日誌 CHANGELOG
 
+## v0.0.156（2026-12-05）— 🧹 資料庫維護：移除銷售表沒在用的索引
+
+- **移除 `sales_data` 三個索引**（migration `20261205000002_sales_data_drop_redundant_indexes.sql`）：`idx_sales_data_key`（程式與資料庫函式都沒有用 `_key` 篩選）、`idx_sales_data_source` 與 `idx_sales_data_source_batch`（都是 `idx_sales_files_cover` 的前綴）。每寫入一列要維護的索引由 7 個降為 4 個。migration 檔內附還原用的建立語句。
+- 本版沒有前端程式變更。
+
 ## v0.0.155（2026-12-05）— 🛑 修正重複匯入的源頭：讀取失敗不再自動重匯
 
 - **讀資料庫失敗而改讀雲端檔案時，不再自動把檔案重新匯入資料庫**。原本只要走到雲端檔案後備載入，就會在背景把每個檔案整批匯入；資料庫有資料、只是這次讀取失敗（逾時、忙碌）時也會重匯，留下重複或殘缺的批次。現在只有資料庫筆數為 0 且查不到任何資料列時才自動匯入（判斷在 `src/utils/salesSync.js`）。
