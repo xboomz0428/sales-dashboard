@@ -16,6 +16,7 @@ import { fileURLToPath } from 'url'
 import { createClient } from '@supabase/supabase-js'
 import { formatMonthlyReport } from '../src/utils/lineMessage.js'
 import { resolveModel, cleanModelId, postGenerate } from '../src/utils/aiModels.js'
+import { aiTextToPlain } from '../src/utils/aiText.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 function loadEnv() {
@@ -95,7 +96,8 @@ if (GKEY) {
       body: { contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 1024 } },
     })
     const data = await res.json()
-    const ai = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim()
+    // LINE 是純文字：模型夾帶的 HTML 標籤拆掉、<br> 換成換行
+    const ai = aiTextToPlain((data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('')).trim()
     if (ai) { message = `${message}\n\n🤖 AI 洞察\n${'─'.repeat(22)}\n${ai}`.slice(0, 4900); console.log('✅ 已附加 AI 摘要') }
   } catch (e) { console.warn('⚠️ AI 摘要失敗：' + e.message + '，改發純統計版') }
 } else console.log('ℹ️ 未設定 GEMINI_API_KEY，發送純統計版月報')

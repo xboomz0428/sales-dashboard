@@ -1,5 +1,6 @@
 import { useMemo, useState, useCallback } from 'react'
 import { callClaude } from '../utils/ai'
+import { aiTextToPlain } from '../utils/aiText'
 import {
   LineChart, Line, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Cell,
@@ -497,7 +498,7 @@ export default function ExecutiveSummary({ summary, prevSummary, trendData, prod
             <p className="text-red-500 text-base">{aiError}</p>
           ) : (
             <div className="space-y-1.5">
-              {aiText.split('\n').map((line, i) => {
+              {aiTextToPlain(aiText).split('\n').map((line, i) => {
                 const t = line.trim()
                 if (!t) return null
 

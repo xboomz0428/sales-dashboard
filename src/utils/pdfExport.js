@@ -2,6 +2,7 @@ import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
 import { buildBoardModel, buildBoardSections } from './pdfBoard'
 import { supabase } from '../config/supabase'
+import { normalizeAiMarkup, restoreMarksInEscapedHtml } from './aiText'
 
 /* ═══════════════════════════════════════════════════════════════
    共用工具
@@ -1099,8 +1100,10 @@ function renderYoYMoMHTML({ trendData = [] }) {
 const COLORS = ['#2563eb', '#059669', '#7c3aed', '#d97706', '#e11d48', '#0891b2', '#4f46e5']
 const TYPE_LABELS = { comprehensive: '完整分析', channel: '通路分析', product: '產品開發', growth: '成長策略' }
 
+// 文字須先經過 normalizeAiMarkup：模型夾帶的 HTML 已轉成 Markdown，只剩 <br> 等少數行內標記；
+// 跳脫之後在這裡把那幾種標記還原成真正的標籤
 function inlineHTML(t) {
-  return esc(t)
+  return restoreMarksInEscapedHtml(esc(t))
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/`([^`]+)`/g, '<code style="background:#eff6ff;color:#1d4ed8;padding:1px 5px;border-radius:4px;font-size:13px;font-family:monospace">$1</code>')
     .replace(/\*([^*]+)\*/g, '<em>$1</em>')
@@ -1192,7 +1195,7 @@ function renderSectionHTML(lines, color) {
 }
 
 function markdownToStyledHTML(text, analysisType) {
-  const lines = text.split('\n')
+  const lines = normalizeAiMarkup(text).split('\n')
   let docTitle = '', sections = [], preLines = [], curr = null
   for (const line of lines) {
     if (line.startsWith('# ') && !docTitle) docTitle = line.slice(2)

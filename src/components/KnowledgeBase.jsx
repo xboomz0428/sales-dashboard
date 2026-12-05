@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import { supabase, supabaseAdmin } from '../config/supabase'
 import { getStoredApiKey } from '../utils/ai'
 import { streamAnalysis } from '../utils/aiAnalyst'
+import { aiTextToPlain } from '../utils/aiText'
 
 /**
  * 知識庫（FAQ）
@@ -121,7 +122,9 @@ export default function KnowledgeBase({ brands = [], products = [], brandProduct
         onError: (m) => { setMsg({ ok: false, text: 'AI 草稿失敗：' + m }); resolve() },
       })
     })
-    if (acc.trim()) setForm(prev => ({ ...prev, answer: acc.trim(), compliance_ok: false }))
+    // 答案欄是純文字：模型夾帶的 HTML 標籤拆掉、<br> 換成換行
+    const draft = aiTextToPlain(acc).trim()
+    if (draft) setForm(prev => ({ ...prev, answer: draft, compliance_ok: false }))
     setAiBusy(false)
   }
 

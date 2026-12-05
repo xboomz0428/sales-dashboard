@@ -8,6 +8,8 @@ import { resolveModel, FALLBACK_MODEL } from '../utils/aiModels'
 import { saveModelForUse, getCachedModelList, refreshModelList } from '../utils/aiModelConfig'
 import { useAiModelConfig } from '../hooks/useAiModelConfig'
 import AiModelSelect from './AiModelSelect'
+import { normalizeAiMarkup, aiTextToPlain } from '../utils/aiText'
+import { renderAiInline } from './AiInline'
 import {
   RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
@@ -283,13 +285,8 @@ async function processChatFile(file) {
 }
 
 // ─── 問答泡泡的輕量文字渲染（**粗體**、• 條列、換行；表格退化為等寬文字）────
-// AI 偶爾會不聽話輸出 HTML 標籤（例如 <span style="color:red">），這裡做保險過濾：
-// 已知格式標籤直接拆掉、<br> 換成換行，只留內容文字（不動 "<15%" 這種比較符號）。
-function stripHtmlTags(s) {
-  return String(s)
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/?(span|font|b|i|u|em|strong|p|div|mark|small|sub|sup|code|pre)(\s[^>]*)?>/gi, '')
-}
+// AI 偶爾會不聽話輸出 HTML 標籤（例如 <span style="color:red">、表格裡的 <br>）：
+// 問答泡泡只顯示純文字，標籤一律拆掉、<br> 換成換行（見 utils/aiText.js；不動 "<15%" 這種比較符號）。
 
 // 行內格式：**粗體**（其餘原樣）
 function chatInline(str) {
@@ -300,8 +297,8 @@ function chatInline(str) {
   )
 }
 
-function ChatText({ text }) {
-  const lines = stripHtmlTags(text).split('\n')
+export function ChatText({ text }) {
+  const lines = aiTextToPlain(text).split('\n')
   return (
     <div className="leading-relaxed">
       {lines.map((line, i) => {
@@ -434,18 +431,14 @@ async function saveToServer(filename, content) {
 }
 
 // ─── Inline markdown renderer ─────────────────────────────────────────────────
+// 粗體／行內程式碼／斜體，加上 <br> 換行與底線、螢光、刪除線、上下標（文字須先經過 normalizeAiMarkup）
+const INLINE_CLASSES = {
+  strong: 'font-bold text-gray-900 dark:text-gray-100',
+  code: 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 px-1.5 py-0.5 rounded text-xs font-mono border border-blue-100 dark:border-blue-700/50',
+  em: 'italic text-gray-600 dark:text-gray-300',
+}
 function renderInline(text) {
-  if (typeof text !== 'string') return text
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g)
-  return parts.map((p, i) => {
-    if (p.startsWith('**') && p.endsWith('**'))
-      return <strong key={i} className="font-bold text-gray-900 dark:text-gray-100">{p.slice(2, -2)}</strong>
-    if (p.startsWith('`') && p.endsWith('`'))
-      return <code key={i} className="bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 px-1.5 py-0.5 rounded text-xs font-mono border border-blue-100 dark:border-blue-700/50">{p.slice(1, -1)}</code>
-    if (p.startsWith('*') && p.endsWith('*') && p.length > 2)
-      return <em key={i} className="italic text-gray-600 dark:text-gray-300">{p.slice(1, -1)}</em>
-    return p
-  })
+  return renderAiInline(text, INLINE_CLASSES)
 }
 
 // ─── Section content renderer ─────────────────────────────────────────────────
@@ -588,9 +581,10 @@ function SectionContent({ lines, theme }) {
 }
 
 // ─── Full markdown report with beautiful section cards ─────────────────────────
-function MarkdownReport({ text, analysisType }) {
+export function MarkdownReport({ text, analysisType }) {
   const typeInfo = ANALYSIS_TYPES.find(t => t.value === analysisType)
-  const lines = text.split('\n')
+  // 模型夾帶的 HTML 標籤先轉成 Markdown／行內標記（表格儲存格裡的 <br> 會變成真正的換行）
+  const lines = normalizeAiMarkup(text).split('\n')
   let docTitle = ''
   const sections = []
   let preLines = [], curr = null
@@ -622,7 +616,7 @@ function MarkdownReport({ text, analysisType }) {
           <div className="flex-1 min-w-0">
             <p className="text-white/60 text-sm font-bold uppercase tracking-widest mb-1">AI 智慧分析報告</p>
             <h1 className="text-xl font-black leading-tight break-words">
-              {docTitle || (typeInfo?.label.replace(/^[^\s]+\s/, '') || 'AI 分析')}
+              {docTitle ? renderAiInline(docTitle, { strong: 'font-black', code: 'font-mono', em: 'italic' }) : (typeInfo?.label.replace(/^[^\s]+\s/, '') || 'AI 分析')}
             </h1>
             <p className="text-white/60 text-xs mt-1.5">
               {new Date().toLocaleDateString('zh-TW', { year: 'numeric', month: 'long', day: 'numeric' })}
@@ -1012,7 +1006,7 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
 
       const fullOutput = fullOutputRef.current
       const filename = makeFilename(analysisType)
-      const preview = fullOutput.replace(/[#*`>\-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 150) + '…'
+      const preview = aiTextToPlain(fullOutput).replace(/[#*`>\-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 150) + '…'
       setSaveStatus('saving')
 
       // 同步儲存至 Supabase DB（主要）+ localStorage（備份）
@@ -1083,7 +1077,7 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
 
       const fullOutput = fullOutputRef.current
       const filename = makeFilename(currentType)
-      const preview = fullOutput.replace(/[#*`>\-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 150) + '…'
+      const preview = aiTextToPlain(fullOutput).replace(/[#*`>\-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 150) + '…'
       setSaveStatus('saving')
       const [savedPath, dbId] = await Promise.all([
         saveToServer(filename, fullOutput),

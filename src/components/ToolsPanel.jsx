@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo } from 'react'
 import { geminiGenerate } from '../utils/googleAI'
+import { aiTextToPlain } from '../utils/aiText'
 
 // ─── 共用樣式 ─────────────────────────────────────────────────────────────────
 const card  = 'bg-white dark:bg-gray-800 rounded-2xl shadow p-5'
@@ -1005,7 +1006,7 @@ ${needChannels.map(ch => `【${ch}】\n[文案內容]`).join('\n\n')}
 - LINE 訊息需口語化、有行動呼籲`
 
     try {
-      const text = await geminiGenerate(prompt)
+      const text = aiTextToPlain(await geminiGenerate(prompt))   // 文案以純文字顯示：模型夾帶的 HTML 標籤拆掉
       // 解析各通路文案
       const parsed = {}
       needChannels.forEach(ch => {

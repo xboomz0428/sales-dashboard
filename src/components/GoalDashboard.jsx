@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useGoals } from '../hooks/useGoals'
 import { callClaude, extractJSON } from '../utils/ai'
+import { aiTextToPlain } from '../utils/aiText'
 import {
   BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, ReferenceLine, Cell
@@ -280,7 +281,7 @@ ${growthRates || '資料不足'}
 }`
       const text = await callClaude(prompt, 1200, { use: 'goal', noThinking: true })
       const json = extractJSON(text)
-      setAiNote(`📊 ${json.analysis || ''}（建議 CAGR：${json.cagr || '—'}%）`)
+      setAiNote(`📊 ${aiTextToPlain(json.analysis || '').replace(/\n+/g, ' ')}（建議 CAGR：${json.cagr || '—'}%）`)
       setAiDirty(false)
       setDraft(d => {
         const annual = { ...d.annual }
