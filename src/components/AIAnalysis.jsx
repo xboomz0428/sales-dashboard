@@ -1457,7 +1457,7 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
                     <button
                       onClick={toggleDeepMode}
                       disabled={chatStreaming}
-                      title="直查明細（text-to-SQL）：AI 針對你的問題自動產生 SQL 查詢資料庫逐筆明細後據實回答；查詢僅能唯讀 sales_data、上限 200 筆，SQL 會透明顯示"
+                      title="直查明細（text-to-SQL）：AI 針對你的問題自動產生 SQL 查詢資料庫逐筆明細後據實回答；查詢僅能唯讀目前生效的銷售資料（sales_active）、上限 200 筆，SQL 會透明顯示"
                       className={`px-3 py-2.5 rounded-2xl border text-base flex-shrink-0 transition-colors ${deepMode ? 'bg-emerald-600 border-emerald-600 text-white shadow' : 'border-gray-200 dark:border-gray-600 text-gray-400 hover:text-emerald-600 hover:border-emerald-300'}`}>
                       🔍
                     </button>

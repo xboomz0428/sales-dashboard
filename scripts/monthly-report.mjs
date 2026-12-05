@@ -2,7 +2,7 @@
  * monthly-report.mjs — 每月經營月報自動推送 LINE
  * ─────────────────────────────────────────────────────────────────────────────
  * 用 Windows 工作排程器每月 1 號跑（同 lc-sync 那台電腦即可）。流程：
- *   讀 Supabase sales_data（上月 + 對比期間）→ 組月報 → (選配) Gemini AI 摘要
+ *   讀 Supabase sales_active（只含生效批次；上月 + 對比期間）→ 組月報 → (選配) Gemini AI 摘要
  *   → 用「LINE 通知面板」設定的 token 推送（面板已自動同步到 dashboard_settings 表）
  *
  * .env 需求：VITE_SUPABASE_URL、VITE_SUPABASE_SERVICE_KEY
@@ -48,8 +48,10 @@ const months = [
 async function fetchRows(filter) {
   const all = []
   for (let from = 0; ; from += 1000) {
-    let q = supabase.from('sales_data')
+    // sales_active：只含目前生效批次的檢視表（欄位同 sales_data）。分頁必須固定排序，否則各頁可能重疊或漏列
+    let q = supabase.from('sales_active')
       .select('date,year_month,year,subtotal,quantity,brand,product,customer')
+      .order('id', { ascending: true })
       .range(from, from + 999)
     q = filter(q)
     const { data, error } = await q

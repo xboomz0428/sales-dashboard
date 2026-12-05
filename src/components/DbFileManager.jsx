@@ -2,10 +2,11 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase, supabaseAdmin } from '../config/supabase'
 import { cacheDel } from '../utils/salesCache'
 import { MANIFEST_CACHE_KEY } from '../utils/salesBatches'
-import { deleteSalesChunked, deleteBatchRowsByStatus } from '../utils/salesDelete'
+import { deleteSalesChunked, deleteBatchRowsByStatus, deleteSalesFile } from '../utils/salesDelete'
+import DataHealthPanel from './DataHealthPanel'
 
 /**
- * 資料庫資料管理 — 顯示 sales_data 實際內容（依檔案分組），可刪除
+ * 資料庫資料管理 — 顯示 sales_data 實際內容（依檔案分組），可刪除；下方附「資料健檢」區塊
  * ・每列：檔名、筆數、日期範圍、金額、批次數
  * ・儀表板只讀每個檔案「生效」的那一個批次（資料庫 sales_batches 登記）；批次數 > 1 代表還有
  *   沒刪掉的其他批次資料列（上傳中斷、舊批次沒清完）→「清理」保留生效批次、刪除其餘
@@ -56,6 +57,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
   const [msg, setMsg] = useState(null)
   const [loadFailed, setLoadFailed] = useState(false)   // 清單讀取失敗：資料庫內容不明，不可顯示成「沒有資料」
   const [activeByFile, setActiveByFile] = useState({})  // 檔名 → 生效批次編號（讀不到登記表時為空物件）
+  const [healthVer, setHealthVer] = useState(0)         // 遞增 → 下方健檢區塊重新檢查
   const client = clientProp || supabaseAdmin || supabase
 
   const load = useCallback(async () => {
@@ -85,7 +87,11 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
   const afterChange = async () => {
     await cacheDel(MANIFEST_CACHE_KEY)   // 下次開啟不直接秒開快取，先向資料庫確認
     await load()
+    setHealthVer(v => v + 1)
   }
+  const reloadAll = async () => { await load(); setHealthVer(v => v + 1) }
+  // 健檢區塊按「立即整理」之後：清單重讀（健檢區塊自己會重新檢查）
+  const afterHousekeeping = async () => { await cacheDel(MANIFEST_CACHE_KEY); await load() }
 
   // 刪除整個檔案的資料庫資料（＋順手刪 Storage 同名檔與快取）
   const handleDelete = async (f) => {
@@ -93,26 +99,15 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
     if (!window.confirm(`再次確認：真的要刪除「${f.source_file}」？`)) return
     setBusy(f.source_file); setMsg(null)
     try {
-      // 先作廢：這一步成功，儀表板就不會再讀到這個檔案；之後資料列刪得慢或沒刪完都不影響畫面
-      const { error: retireErr } = await client.rpc('sales_file_retire', { p_file: f.source_file })
-      if (retireErr) throw new Error(retireErr.message)
-      // 只刪「登記為作廢」的批次與未標記的舊資料列——不整檔一刀刪：
-      // 作廢之後若別的裝置剛好匯入了同名檔案，那個新批次不該被這裡刪掉
-      let leftover = false
-      try {
-        await deleteBatchRowsByStatus(client, { sourceFile: f.source_file, statuses: ['retired'] })
-        await deleteSalesChunked(client, f.source_file, { eqBatch: null })
-        await client.rpc('sales_batches_prune')
-      } catch { leftover = true }
-      try {
-        await client.storage.from(STORAGE_BUCKET).remove([
-          `shared/${f.source_file}`, `shared/${f.source_file}.rows.json`,
-        ])
-      } catch { /* Storage 沒有同名檔就算了 */ }
+      // 先作廢（這一步成功，儀表板就不會再讀到這個檔案；之後資料列刪得慢或沒刪完都不影響畫面），
+      // 再刪「登記為作廢」的批次與未標記的舊資料列（不整檔一刀刪：作廢之後若別的裝置剛好匯入了同名檔案，
+      // 那個新批次不該被這裡刪掉），最後刪雲端備份檔。與上傳記錄的「刪除」是同一個函式。
+      const { leftover, storageError } = await deleteSalesFile(client, f.source_file, { storageClient: client, bucket: STORAGE_BUCKET })
       await afterChange()
+      const backupNote = storageError ? `雲端備份檔沒刪掉（${storageError}），可再按一次「刪除」。` : ''
       setMsg(leftover
-        ? { ok: true, text: `「${f.source_file}」已從儀表板移除。資料庫裡還有一部分資料列沒刪完（不會再被讀到），可稍後再按一次「刪除」清掉。` }
-        : { ok: true, text: `已刪除「${f.source_file}」。重新整理頁面後圖表就會更新。` })
+        ? { ok: true, text: `「${f.source_file}」已從儀表板移除。資料庫裡還有一部分資料列沒刪完（不會再被讀到），每晚的自動整理會清掉，也可以按下方的「立即整理」。${backupNote}` }
+        : { ok: true, text: `已刪除「${f.source_file}」。重新整理頁面後圖表就會更新。${backupNote}` })
     } catch (e) {
       setMsg({ ok: false, text: `刪除失敗：${e.message}` })
     } finally { setBusy(null) }
@@ -165,6 +160,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
   const hasDup = (files || []).some(f => Number(f.batches) > 1)
 
   return (
+    <>
     <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm p-5 mb-5">
       <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
         <div>
@@ -173,7 +169,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
             資料庫實際儲存的銷售資料，{loadFailed ? '筆數讀取失敗（不是 0 筆）' : `共 ${totalRows.toLocaleString()} 筆`}。新增資料請用上方「＋新增檔案」上傳（會自動寫入資料庫）
           </p>
         </div>
-        <button onClick={load}
+        <button onClick={reloadAll}
           className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600 text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700">
           🔄 重新整理清單
         </button>
@@ -188,7 +184,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
       )}
       {hasDup && (
         <div className="mt-2 px-3 py-2 rounded-xl text-sm bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 text-red-600 dark:text-red-400 font-semibold">
-          ⚠️ 有檔案留著生效批次以外的資料列。儀表板只讀生效批次，圖表金額不受影響；但「AI 直查明細」與 LINE 月報是直接查資料表，仍可能重複計算——請按該列的「清理」
+          ⚠️ 有檔案留著生效批次以外的資料列。儀表板、「AI 直查明細」、月報與週報都只讀生效批次，金額不受影響；這些資料列只是佔空間——可按該列的「清理」，作廢批次的部分每晚也會自動刪除
         </div>
       )}
 
@@ -252,5 +248,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
         刪除/清理後，<span className="font-semibold">重新整理頁面</span>即可看到更新後的圖表（本地快取會自動作廢）。
       </p>
     </div>
+    <DataHealthPanel client={client} canManage={canManage} version={healthVer} onCleaned={afterHousekeeping} />
+    </>
   )
 }

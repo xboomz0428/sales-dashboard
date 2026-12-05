@@ -327,7 +327,7 @@ function AppDashboard() {
 
     // React 18 會自動批次這三個 setState，只觸發一次 re-render
     setAllRows(finalRows)
-    setMeta(buildMeta(finalRows))
+    setMeta(finalRows.length ? buildMeta(finalRows) : null)   // 整檔刪除後資料庫已無生效資料 → 回到「尚無資料」畫面
   }, [])
 
   const handleCloudCostsLoaded = useCallback((costs) => {
@@ -492,12 +492,18 @@ function AppDashboard() {
   }, [allRows, uploadHistory, uploadSalesFile])
 
   const handleDeleteFile = useCallback(async (fileEntry) => {
-    if (!window.confirm(`確定要從雲端永久刪除「${fileEntry.name}」？此操作無法復原。`)) return
+    if (!window.confirm(`確定要刪除「${fileEntry.name}」？\n資料庫裡這個檔案的銷售資料與雲端備份檔都會刪除，無法復原。`)) return
     try {
-      await deleteCloudFile(fileEntry.name)
-      setUploadHistory(prev => prev.filter(f => f.id !== fileEntry.id))
-      setNotice(`「${fileEntry.name}」已從雲端刪除，請重新整理頁面以更新資料`)
-      setTimeout(() => setNotice(null), 8000)
+      const res = await deleteCloudFile(fileEntry.name)
+      if (!res) { setError('示範模式或尚未登入，沒有刪除任何資料'); return }
+      // 備份檔沒刪掉時把這一列留著，才能再按一次
+      if (!res.storageError) setUploadHistory(prev => prev.filter(f => f.id !== fileEntry.id))
+      const notes = []
+      if (res.leftover) notes.push('資料庫裡還有一部分資料列沒刪完（不會再被讀到，每晚自動整理會清掉）')
+      if (res.storageError) notes.push(`雲端備份檔沒刪掉（${res.storageError}），請再按一次刪除；備份檔留著的話，資料庫清空後下次開啟可能會把它重新匯入`)
+      if (!res.refreshed) notes.push('畫面還沒依資料庫更新，請重新整理頁面')
+      setNotice(`「${fileEntry.name}」已不在儀表板的資料裡${notes.length ? '。' + notes.join('；') : '，雲端備份檔也已刪除'}`)
+      setTimeout(() => setNotice(null), notes.length ? 15000 : 8000)
     } catch (e) {
       setError(`刪除失敗：${e?.message || '未知錯誤'}`)
     }

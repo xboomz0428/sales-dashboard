@@ -18,7 +18,7 @@ import {
   MANIFEST_CACHE_KEY, batchCacheKey, normalizeManifest, manifestSignature, planSlices,
   fetchBatchArrays, decodeBatchRows, combineRows, staleCacheKeys,
 } from '../utils/salesBatches'
-import { deleteSalesChunked, deleteBatchRowsByStatus } from '../utils/salesDelete'
+import { deleteSalesChunked, deleteBatchRowsByStatus, deleteSalesFile } from '../utils/salesDelete'
 import { shouldSyncStorageToDb } from '../utils/salesSync'
 
 const storageReader  = supabaseAdmin || supabase
@@ -483,11 +483,20 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
   // ── 以資料庫目前的生效批次重讀畫面（匯入後用；只抓本機沒有的批次）──────────
   // 讀不到（或資料庫沒有任何生效批次）就維持原畫面，回傳 false；成功回傳當時的生效批次清單。
   // keepHistory：不清掉「上傳記錄」清單。
-  async function refreshFromDb() {
+  // allowEmpty（整檔刪除後用）：資料庫回報「沒有任何生效批次」時把畫面清空並回傳清單，而不是維持原畫面。
+  async function refreshFromDb({ allowEmpty = false } = {}) {
     const seq = ++loadSeqRef.current   // 這之前開始、還沒跑完的載入一律作廢
     try {
       const manifest = await fetchManifestReconciled()
-      if (!manifest?.batches.length) return false
+      if (!manifest) return false
+      if (!manifest.batches.length) {
+        if (!allowEmpty) return false
+        if (seq !== loadSeqRef.current) return manifest
+        onDataLoadedRef.current?.([], [], { replace: true, keepHistory: true })
+        cacheDel(MANIFEST_CACHE_KEY)
+        dropStaleCache(manifest)
+        return manifest
+      }
       const res = await loadRowsByManifest(manifest)
       if (seq !== loadSeqRef.current) return manifest   // 又有更新的載入開始了，畫面交給它
       onDataLoadedRef.current?.(res.rows, [], { replace: true, keepHistory: true })
@@ -608,12 +617,15 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
     }
   }, [user])
 
-  // ── 刪除雲端檔案（Storage，DB 資料保留） ────────────────────────────────
+  // ── 刪除雲端檔案：資料庫裡這個檔案的銷售資料＋Storage 備份檔一起刪（與資料庫管理頁的「刪除」同一套）──
+  // 回傳 { leftover, storageError, refreshed }；作廢這一步失敗會 throw（什麼都沒刪）。
   const deleteCloudFile = useCallback(async (fileName) => {
-    if (!user || !supabaseReady) return
-    const paths = [sharedPath(fileName), sharedPath(jsonCacheName(fileName))]
-    await storageReader.storage.from(STORAGE_BUCKET).remove(paths)
-    setCloudFiles(prev => prev.filter(f => f.name !== fileName))
+    if (!user || !supabaseReady) return null
+    const res = await deleteSalesFile(dbClient(), fileName, { storageClient: storageReader, bucket: STORAGE_BUCKET })
+    if (!res.storageError) setCloudFiles(prev => prev.filter(f => f.name !== fileName))
+    await cacheDel(MANIFEST_CACHE_KEY)
+    const refreshed = await refreshFromDb({ allowEmpty: true })
+    return { ...res, refreshed: !!refreshed }
   }, [user])
 
   // ── 儲存成本 ─────────────────────────────────────────────────────────────

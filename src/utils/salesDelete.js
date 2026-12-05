@@ -32,6 +32,35 @@ export async function deleteBatchRowsByStatus(client, { sourceFile = null, statu
   return n
 }
 
+/**
+ * 整檔刪除（資料庫管理頁的「刪除」與上傳記錄的「刪除」共用）：
+ *   ① 先在登記表作廢這個檔案的所有批次——這一步成功，儀表板就不會再讀到它；失敗就整個中止，什麼都不刪
+ *   ② 刪這個檔案「登記為作廢」的批次與未標記批次的資料列（沒刪完不算失敗，回傳 leftover=true；
+ *      每晚的自動整理或再按一次刪除會清掉）
+ *   ③ 刪雲端備份檔（Storage 的原始檔與 .rows.json）
+ * @param opts.storageClient  有 .storage 的 supabase client；不傳就不刪備份檔
+ * @returns {{ retired: number, leftover: boolean, storageError: string|null }}
+ */
+export async function deleteSalesFile(client, fileName, { storageClient = null, bucket = 'sales-files', prefix = 'shared/' } = {}) {
+  if (!fileName || typeof fileName !== 'string') throw new Error('deleteSalesFile：沒有指定檔名')
+  const { data: retired, error: retireErr } = await client.rpc('sales_file_retire', { p_file: fileName })
+  if (retireErr) throw new Error(retireErr.message || '作廢失敗')
+  let leftover = false
+  try {
+    await deleteBatchRowsByStatus(client, { sourceFile: fileName, statuses: ['retired'] })
+    await deleteSalesChunked(client, fileName, { eqBatch: null })
+    await client.rpc('sales_batches_prune')   // 登記表沒整理到不影響結果，之後的對帳或自動整理會處理
+  } catch { leftover = true }
+  let storageError = null
+  if (storageClient) {
+    try {
+      const { error } = await storageClient.storage.from(bucket).remove([`${prefix}${fileName}`, `${prefix}${fileName}.rows.json`])
+      if (error) storageError = error.message || '刪除備份檔失敗'
+    } catch (e) { storageError = e?.message || '刪除備份檔失敗' }
+  }
+  return { retired: Number(retired) || 0, leftover, storageError }
+}
+
 const START_WINDOW = 5000
 const MIN_WINDOW = 250
 const MAX_SHRINKS = 12

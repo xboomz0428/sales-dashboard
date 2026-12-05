@@ -50,8 +50,10 @@ const twoYearsAgo = new Date(today); twoYearsAgo.setFullYear(twoYearsAgo.getFull
 async function fetchRows(fromDate, toDate, cols) {
   const all = []
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from('sales_data').select(cols)
-      .gte('date', dstr(fromDate)).lte('date', dstr(toDate)).range(from, from + 999)
+    // sales_active：只含目前生效批次的檢視表（欄位同 sales_data）。分頁必須固定排序，否則各頁可能重疊或漏列
+    const { data, error } = await supabase.from('sales_active').select(cols)
+      .gte('date', dstr(fromDate)).lte('date', dstr(toDate))
+      .order('id', { ascending: true }).range(from, from + 999)
     if (error) throw error
     all.push(...data)
     if (data.length < 1000) break

@@ -5,11 +5,12 @@ import { getModelFor } from './aiModelConfig'
 /**
  * textToSql.js — AI 問答的「🔍 直查明細」模式
  * 流程：問題 → Gemini 產生 SELECT SQL → 資料庫守門函式 ai_sql() 執行
- * （守門端：僅 SELECT / 唯讀交易 / 降權角色只能讀 sales_data / 8 秒逾時 / 強制 LIMIT 200）
+ * （守門端：僅 SELECT / 唯讀交易 / 降權角色 / 8 秒逾時 / 強制 LIMIT 200；
+ *   查 sales_data 會被拒絕並提示改查 sales_active——只含目前生效批次的檢視表，欄位相同）
  * → 查詢結果交回 AI 據實回答。SQL 全程透明顯示於對話泡泡。
  */
 
-export const SQL_SCHEMA_DOC = `PostgreSQL 資料表 public.sales_data（銷售明細，2018 年至今，14.8 萬筆）：
+export const SQL_SCHEMA_DOC = `PostgreSQL 檢視表 public.sales_active（銷售明細，2018 年至今；只含目前生效的資料）：
 - date text 'YYYY-MM-DD'（訂單日期）
 - year_month text 'YYYY-MM'、year text 'YYYY'、month text 'MM'（01~12）
 - channel text（通路名稱）、channel_type text（通路類型：網路經銷/實體經銷/百貨正櫃/網路自營/網路團購/單檔團購/一般終端/公司饋贈/其他）
@@ -18,7 +19,7 @@ export const SQL_SCHEMA_DOC = `PostgreSQL 資料表 public.sales_data（銷售�
 - quantity numeric（數量）、subtotal numeric（★金額請一律用 subtotal 加總；total 是訂單層級重複值，加總會灌水，禁止 sum(total)）
 
 規則：
-1. 只能輸出一句 SELECT（可用 WITH），只能查 sales_data，不得使用分號、註解、$ 符號。
+1. 只能輸出一句 SELECT（可用 WITH），只能查 sales_active（不要查 sales_data，會被拒絕），不得使用分號、註解、$ 符號。
 2. 文字比對用 ilike '%關鍵字%'（品牌/產品/客戶名常有前後綴）。
 3. 聚合請 round() 金額；結果請 order by 並自帶 limit（≤200，系統也會強制上限）。
 4. 日期／年份欄位是文字：year='2025'、year_month between '2025-01' and '2025-08'。
