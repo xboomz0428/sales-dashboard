@@ -88,7 +88,10 @@ function secCard(inner, color) {
   return `<div style="border-radius:12px;overflow:hidden;border:1.5px solid ${color}30;margin-bottom:18px;background:white">${inner}</div>`
 }
 
-/* 迷你排行（含 bar），用於封面 */
+/* 迷你排行（含 bar），用於封面。
+   封面的卡片很窄（三欄時每張約 225px）：名稱與長條疊成上下兩行、金額與佔比疊在右邊，
+   只有排名與金額兩欄用固定寬度（含內距），其餘寬度全部留給名稱——
+   table-layout:fixed 之下，固定寬度的欄位加起來若超過卡片寬度，名稱欄會被擠到一個字一行。 */
 function miniRank(items, color, maxRows = 5) {
   const maxV = items[0]?.subtotal || 1
   const total = items.reduce((s, d) => s + (d.subtotal || 0), 0)
@@ -98,13 +101,17 @@ function miniRank(items, color, maxRows = 5) {
     const rankBg = i === 0 ? '#f59e0b' : i === 1 ? '#94a3b8' : i === 2 ? '#b45309' : '#e5e7eb'
     const rankFg = i < 3 ? '#fff' : '#6b7280'
     return `<tr style="border-bottom:1px solid #f3f4f6">
-      <td style="padding:6px 10px;text-align:center;width:34px">
+      <td style="padding:6px 2px 6px 8px;text-align:center;vertical-align:top;width:32px;box-sizing:border-box">
         <span style="display:inline-block;width:20px;height:20px;border-radius:50%;background:${rankBg};color:${rankFg};font-size:13px;font-weight:800;line-height:20px;text-align:center">${i + 1}</span>
       </td>
-      <td style="padding:6px 8px;font-size:13px;font-weight:600;color:#1f2937;white-space:normal;word-break:break-word;line-height:1.35">${esc(d.name)}</td>
-      <td style="padding:6px 8px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827;white-space:nowrap;width:66px">${fmtN(d.subtotal)}</td>
-      <td style="padding:6px 8px;text-align:right;font-size:13px;color:#9ca3af;white-space:nowrap;width:40px">${pct.toFixed(0)}%</td>
-      <td style="padding:6px 8px;width:76px">${hBar(barW, color, 6)}</td>
+      <td style="padding:6px 4px;vertical-align:top">
+        <div style="font-size:13px;font-weight:600;color:#1f2937;white-space:normal;word-break:break-word;line-height:1.35">${esc(d.name)}</div>
+        <div style="margin-top:5px">${hBar(barW, color, 5)}</div>
+      </td>
+      <td style="padding:6px 8px 6px 4px;text-align:right;vertical-align:top;white-space:nowrap;width:76px;box-sizing:border-box">
+        <div style="font-size:13px;font-weight:700;font-family:monospace;color:#111827">${fmtN(d.subtotal)}</div>
+        <div style="font-size:12px;color:#9ca3af;margin-top:2px">${pct.toFixed(0)}%</div>
+      </td>
     </tr>`
   }).join('')
 }
@@ -142,10 +149,10 @@ function renderCoverHTML({ summary = {}, trendData = [], comparisonData, product
 
   return `
   <!-- 封面 header -->
-  <div style="background:linear-gradient(150deg,#0f172a 0%,#1e3a8a 45%,#2563eb 100%);padding:34px 30px;border-radius:14px;margin-bottom:16px;color:white">
+  <div style="background:linear-gradient(150deg,#0f172a 0%,#1e3a8a 45%,#2563eb 100%);padding:24px 30px;border-radius:14px;margin-bottom:14px;color:white">
     <div style="font-size:13px;opacity:.5;font-weight:700;text-transform:uppercase;letter-spacing:.12em;margin-bottom:8px">銷售數據分析系統 — 完整報告</div>
     <div style="font-size:28px;font-weight:900;margin-bottom:4px">Sales Performance Report</div>
-    <div style="font-size:13px;opacity:.6;margin-bottom:20px">產生日期：${dateStr}</div>
+    <div style="font-size:13px;opacity:.6;margin-bottom:14px">產生日期：${dateStr}</div>
     <div style="display:inline-flex;gap:20px;background:rgba(255,255,255,.12);border-radius:10px;padding:10px 16px">
       <div><div style="font-size:13px;opacity:.6;margin-bottom:2px">分析週期</div><div style="font-size:13px;font-weight:700">${months[0] || '—'} ～ ${months[months.length - 1] || '—'}</div></div>
       ${peak ? `<div style="width:1px;background:rgba(255,255,255,.2)"></div>
@@ -156,7 +163,7 @@ function renderCoverHTML({ summary = {}, trendData = [], comparisonData, product
   </div>
 
   <!-- 8 KPI 卡 -->
-  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px">
+  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px">
     ${kpis.map(k => `
     <div style="border-radius:10px;border:1.5px solid ${k.color}25;overflow:hidden">
       <div style="height:3px;background:${k.color}"></div>
@@ -168,7 +175,7 @@ function renderCoverHTML({ summary = {}, trendData = [], comparisonData, product
   </div>
 
   <!-- 三欄：Top 產品 / Top 客戶 / 通路分布 -->
-  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:14px">
+  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px;align-items:start">
     <!-- Top 5 產品 -->
     <div style="border-radius:10px;border:1.5px solid #e11d4820;overflow:hidden">
       <div style="background:#fef2f2;padding:8px 10px;font-size:13px;font-weight:700;color:#991b1b;border-bottom:1px solid #fecaca">🏷️ 產品 TOP 5</div>
@@ -201,8 +208,8 @@ function renderCoverHTML({ summary = {}, trendData = [], comparisonData, product
     </div>
   </div>
 
-  <!-- Top 3 品牌 + 年度趨勢摘要 -->
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+  <!-- Top 5 品牌 + 年度趨勢摘要 -->
+  <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start">
     <!-- Top 5 品牌 -->
     <div style="border-radius:10px;border:1.5px solid #7c3aed20;overflow:hidden">
       <div style="background:#faf5ff;padding:8px 10px;font-size:13px;font-weight:700;color:#6b21a8;border-bottom:1px solid #e9d5ff">✨ 品牌 TOP 5</div>
@@ -220,8 +227,8 @@ function renderCoverHTML({ summary = {}, trendData = [], comparisonData, product
           const isPos = chg.startsWith('+')
           const maxV = Math.max(...arr.map(x => x.subtotal))
           return `<tr style="border-bottom:1px solid #f3f4f6">
-            <td style="padding:6px 10px;font-size:13px;font-weight:700;color:#1f2937">${r.year}</td>
-            <td style="padding:6px 8px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827">${fmtN(r.subtotal)}</td>
+            <td style="padding:6px 10px;font-size:13px;font-weight:700;color:#1f2937;white-space:nowrap">${r.year}</td>
+            <td style="padding:6px 8px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827;white-space:nowrap">${fmtN(r.subtotal)}</td>
             <td style="padding:6px 8px;text-align:right;font-size:13px;font-weight:700;color:${isPos ? '#059669' : chg ? '#ef4444' : '#9ca3af'};white-space:nowrap">${chg || '基準'}</td>
             <td style="padding:6px 8px;min-width:60px">${hBar(r.subtotal / maxV * 100, '#059669', 6)}</td>
           </tr>`
@@ -255,7 +262,8 @@ function renderTrendHTML({ trendData = [] }) {
   }).join('')
 
   const chartItems = recent.slice(-24)
-  const chartSVG = svgBarChart(chartItems, { chartWidth: 740, chartHeight: 150, color: '#059669', labelKey: 'yearMonth', valueKey: 'subtotal' })
+  // 圖寬＝頁寬 750 − 頁面內距 48 − 卡片邊框 3 − 區塊內距 32；超過會被卡片的 overflow:hidden 裁掉右側
+  const chartSVG = svgBarChart(chartItems, { chartWidth: 664, chartHeight: 150, color: '#059669', labelKey: 'yearMonth', valueKey: 'subtotal' })
 
   return secCard(
     secHeader('月份趨勢分析', `最近 ${recent.length} 個月`, '#059669') +
@@ -291,11 +299,11 @@ function renderComparisonHTML({ comparisonData }) {
     const chg = prev ? fmtPct(r.subtotal, prev.subtotal) : ''
     const isPos = chg.startsWith('+')
     return `<tr style="border-bottom:1px solid #f3f4f6;${i % 2 === 0 ? 'background:#fafafa' : ''}">
-      <td style="padding:9px 14px;font-size:13px;font-weight:800;color:#1f2937">${r.year}</td>
-      <td style="padding:9px 14px;text-align:right;font-size:13px;font-weight:700;color:#111827;font-family:monospace">NT$ ${fmtN(r.subtotal)}</td>
-      <td style="padding:9px 14px;text-align:right;font-size:13px;color:#6b7280;font-family:monospace">${Math.round(r.quantity || 0).toLocaleString()}</td>
-      <td style="padding:9px 14px;text-align:right;font-size:13px;font-weight:800;color:${isPos ? '#059669' : chg ? '#ef4444' : '#9ca3af'}">${chg || '基準年'}</td>
-      <td style="padding:9px 14px;min-width:120px">${hBar(r.subtotal / maxVal * 100, '#7c3aed', 8)}</td>
+      <td style="padding:9px 10px 9px 14px;font-size:13px;font-weight:800;color:#1f2937;white-space:nowrap">${r.year}</td>
+      <td style="padding:9px 10px;text-align:right;font-size:13px;font-weight:700;color:#111827;font-family:monospace;white-space:nowrap">NT$ ${fmtN(r.subtotal)}</td>
+      <td style="padding:9px 10px;text-align:right;font-size:13px;color:#6b7280;font-family:monospace;white-space:nowrap">${Math.round(r.quantity || 0).toLocaleString()}</td>
+      <td style="padding:9px 10px;text-align:right;font-size:13px;font-weight:800;white-space:nowrap;color:${isPos ? '#059669' : chg ? '#ef4444' : '#9ca3af'}">${chg || '基準年'}</td>
+      <td style="padding:9px 12px 9px 10px">${hBar(r.subtotal / maxVal * 100, '#7c3aed', 8)}</td>
     </tr>`
   }).join('')
 
@@ -307,19 +315,20 @@ function renderComparisonHTML({ comparisonData }) {
     const chg = prev ? fmtPct(r.subtotal, prev.subtotal) : ''
     const isPos = chg.startsWith('+')
     return `<tr style="border-bottom:1px solid #f3f4f6">
-      <td style="padding:7px 10px;font-size:13px;font-weight:700;color:#374151">${r.label}</td>
-      <td style="padding:7px 10px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827">${fmtN(r.subtotal)}</td>
-      <td style="padding:7px 10px;text-align:right;font-size:13px;font-weight:700;color:${isPos ? '#059669' : chg ? '#ef4444' : '#9ca3af'}">${chg || '—'}</td>
-      <td style="padding:7px 10px;min-width:70px">${hBar(maxQ > 0 ? r.subtotal / maxQ * 100 : 0, '#6366f1', 6)}</td>
+      <td style="padding:7px 6px 7px 10px;font-size:13px;font-weight:700;color:#374151;white-space:nowrap">${r.label}</td>
+      <td style="padding:7px 6px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827;white-space:nowrap">${fmtN(r.subtotal)}</td>
+      <td style="padding:7px 6px;text-align:right;font-size:13px;font-weight:700;white-space:nowrap;color:${isPos ? '#059669' : chg ? '#ef4444' : '#9ca3af'}">${chg || '—'}</td>
+      <td style="padding:7px 10px 7px 6px">${hBar(maxQ > 0 ? r.subtotal / maxQ * 100 : 0, '#6366f1', 6)}</td>
     </tr>`
   }).join('')
 
-  const yearChartSVG = svgBarChart(byYear, { chartWidth: 420, chartHeight: 120, color: '#7c3aed', labelKey: 'year', valueKey: 'subtotal' })
-  const qChartSVG = svgBarChart(recentQ, { chartWidth: 270, chartHeight: 120, color: '#6366f1', labelKey: 'label', valueKey: 'subtotal' })
+  // 兩張圖並排（3:2）。卡片內寬 699：左欄 419、右欄 280，各扣內距 28（左欄另扣 1px 分隔線）
+  const yearChartSVG = svgBarChart(byYear, { chartWidth: 388, chartHeight: 120, color: '#7c3aed', labelKey: 'year', valueKey: 'subtotal' })
+  const qChartSVG = svgBarChart(recentQ, { chartWidth: 250, chartHeight: 120, color: '#6366f1', labelKey: 'label', valueKey: 'subtotal' })
 
   return secCard(
     secHeader('年度 & 季度對比分析', '各年份 / 季度業績', '#7c3aed') +
-    `<div style="display:grid;grid-template-columns:3fr 2fr;background:#faf5ff;border-bottom:1px solid #e9d5ff">
+    `<div style="display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);background:#faf5ff;border-bottom:1px solid #e9d5ff">
       <div style="padding:10px 14px;border-right:1px solid #e9d5ff">
         <div style="font-size:13px;font-weight:700;color:#6b21a8;margin-bottom:4px">年度銷售趨勢</div>
         ${yearChartSVG}
@@ -329,16 +338,16 @@ function renderComparisonHTML({ comparisonData }) {
         ${qChartSVG}
       </div>
     </div>
-    <div style="display:grid;grid-template-columns:3fr 2fr">
+    <div style="display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr)">
       <div style="border-right:1px solid #f3f4f6">
         <div style="padding:8px 14px;font-size:13px;font-weight:700;color:#6b21a8;border-bottom:1px solid #f3f4f6;background:#faf5ff">年度對比</div>
         <table style="width:100%;border-collapse:collapse;table-layout:fixed">
           <thead><tr style="background:#faf5ff;border-bottom:1px solid #e9d5ff">
-            <th style="padding:8px 14px;text-align:left;font-size:13px;color:#6b21a8;font-weight:700">年份</th>
-            <th style="padding:8px 14px;text-align:right;font-size:13px;color:#6b21a8;font-weight:700">銷售金額</th>
-            <th style="padding:8px 14px;text-align:right;font-size:13px;color:#6b21a8;font-weight:700">數量</th>
-            <th style="padding:8px 14px;text-align:right;font-size:13px;color:#6b21a8;font-weight:700">年增率</th>
-            <th style="padding:8px 14px;font-size:13px;color:#6b21a8;font-weight:700">規模</th>
+            <th style="padding:8px 10px 8px 14px;text-align:left;font-size:13px;color:#6b21a8;font-weight:700;width:62px;box-sizing:border-box">年份</th>
+            <th style="padding:8px 10px;text-align:right;font-size:13px;color:#6b21a8;font-weight:700">銷售金額</th>
+            <th style="padding:8px 10px;text-align:right;font-size:13px;color:#6b21a8;font-weight:700;width:74px;box-sizing:border-box">數量</th>
+            <th style="padding:8px 10px;text-align:right;font-size:13px;color:#6b21a8;font-weight:700;width:72px;box-sizing:border-box">年增率</th>
+            <th style="padding:8px 12px 8px 10px;font-size:13px;color:#6b21a8;font-weight:700;width:86px;box-sizing:border-box">規模</th>
           </tr></thead>
           <tbody>${yearRows}</tbody>
         </table>
@@ -347,10 +356,10 @@ function renderComparisonHTML({ comparisonData }) {
         <div style="padding:8px 10px;font-size:13px;font-weight:700;color:#4338ca;border-bottom:1px solid #f3f4f6;background:#eef2ff">季度趨勢（近 8 季）</div>
         <table style="width:100%;border-collapse:collapse;table-layout:fixed">
           <thead><tr style="background:#eef2ff;border-bottom:1px solid #e0e7ff">
-            <th style="padding:7px 10px;text-align:left;font-size:13px;color:#4338ca;font-weight:700">季度</th>
-            <th style="padding:7px 10px;text-align:right;font-size:13px;color:#4338ca;font-weight:700">金額</th>
-            <th style="padding:7px 10px;text-align:right;font-size:13px;color:#4338ca;font-weight:700">QoQ</th>
-            <th style="padding:7px 10px;font-size:13px;color:#4338ca;font-weight:700">規模</th>
+            <th style="padding:7px 6px 7px 10px;text-align:left;font-size:13px;color:#4338ca;font-weight:700;width:74px;box-sizing:border-box">季度</th>
+            <th style="padding:7px 6px;text-align:right;font-size:13px;color:#4338ca;font-weight:700">金額</th>
+            <th style="padding:7px 6px;text-align:right;font-size:13px;color:#4338ca;font-weight:700;width:62px;box-sizing:border-box">QoQ</th>
+            <th style="padding:7px 10px 7px 6px;font-size:13px;color:#4338ca;font-weight:700;width:66px;box-sizing:border-box">規模</th>
           </tr></thead>
           <tbody>${qRows}</tbody>
         </table>
@@ -383,9 +392,9 @@ function renderPerformanceHTML({ performanceData }) {
       <table style="width:100%;border-collapse:collapse;table-layout:fixed">
         <thead><tr style="border-bottom:1px solid #f3f4f6">
           <th style="padding:5px 8px;text-align:left;font-size:13px;color:#6b7280;font-weight:700">名稱</th>
-          <th style="padding:5px 8px;text-align:right;font-size:13px;color:#6b7280;font-weight:700;width:64px">銷售額</th>
-          <th style="padding:5px 8px;text-align:center;font-size:13px;color:#6b7280;font-weight:700;width:62px">表現</th>
-          <th style="padding:5px 8px;font-size:13px;color:#6b7280;font-weight:700;width:78px">相對規模</th>
+          <th style="padding:5px 6px;text-align:right;font-size:13px;color:#6b7280;font-weight:700;width:70px;box-sizing:border-box;white-space:nowrap">銷售額</th>
+          <th style="padding:5px 4px;text-align:center;font-size:13px;color:#6b7280;font-weight:700;width:66px;box-sizing:border-box;white-space:nowrap">表現</th>
+          <th style="padding:5px 8px 5px 4px;font-size:13px;color:#6b7280;font-weight:700;width:56px;box-sizing:border-box;white-space:nowrap">規模</th>
         </tr></thead>
         <tbody>
           ${items.slice(0, 12).map((d, i) => {
@@ -394,9 +403,9 @@ function renderPerformanceHTML({ performanceData }) {
                                 : `<span style="background:#fef9c3;color:#854d0e;font-size:13px;font-weight:700;padding:1px 6px;border-radius:4px">待提升</span>`
             return `<tr style="border-bottom:1px solid #f9fafb;${i % 2 === 0 ? 'background:#fafafa' : ''}">
               <td style="padding:5px 8px;font-size:13px;font-weight:600;color:#1f2937;white-space:normal;word-break:break-word;line-height:1.35">${esc(d.name)}</td>
-              <td style="padding:5px 8px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827">${fmtN(d.subtotal)}</td>
-              <td style="padding:5px 8px;text-align:center">${tag}</td>
-              <td style="padding:5px 8px;min-width:60px">${hBar(d.subtotal / maxV * 100, color, 5)}</td>
+              <td style="padding:5px 6px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827;white-space:nowrap">${fmtN(d.subtotal)}</td>
+              <td style="padding:5px 4px;text-align:center;white-space:nowrap">${tag}</td>
+              <td style="padding:5px 8px 5px 4px">${hBar(d.subtotal / maxV * 100, color, 5)}</td>
             </tr>`
           }).join('')}
         </tbody>
@@ -407,7 +416,7 @@ function renderPerformanceHTML({ performanceData }) {
   return secCard(
     secHeader('績效矩陣分析', '各維度高績效 / 待提升分類', '#2563eb') +
     `<div style="padding:14px 16px">
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px">
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:8px;align-items:start">
         <div>${renderDimTable(productPerf, productMedian, '#e11d48', '產品')}</div>
         <div>${renderDimTable(channelPerf, channelMedian, '#0891b2', '通路')}</div>
       </div>
@@ -423,18 +432,19 @@ function renderPerformanceHTML({ performanceData }) {
 function renderHeatmapHTML({ heatmapData }) {
   if (!heatmapData?.months?.length || !heatmapData?.channelTypes?.length) return ''
   const { data, months, channelTypes } = heatmapData
-  const recentMonths = months.slice(-18) // 最多顯示 18 個月
+  // 最多顯示 15 個月：表格內寬約 690px，扣掉「通路類型」88 與「合計」70 兩個固定欄，
+  // 15 個月時每欄約 35px，放得下「5,436」「26 萬」這種 10px 的數字；18 個月時每欄只剩 29px，數字會互相蓋到
+  const recentMonths = months.slice(-15)
 
   // 找最大值做色階
   let maxVal = 0
   data.forEach(row => recentMonths.forEach(m => { if (row[m] > maxVal) maxVal = row[m] }))
 
-  const colW = Math.max(44, Math.floor(500 / recentMonths.length))
-
+  // table-layout:fixed 的欄寬看第一列：頭尾兩欄給固定寬度（含內距），月份欄平分剩下的寬度
   const thead = `<tr style="background:#f0f9ff;border-bottom:2px solid #bae6fd">
-    <th style="padding:7px 10px;text-align:left;font-size:13px;color:#0c4a6e;font-weight:700;min-width:80px">通路類型</th>
-    ${recentMonths.map(m => `<th style="padding:5px 4px;text-align:center;font-size:10px;color:#0c4a6e;font-weight:700;min-width:${colW}px;white-space:nowrap">${m.slice(5)}</th>`).join('')}
-    <th style="padding:7px 8px;text-align:right;font-size:13px;color:#0c4a6e;font-weight:700">合計</th>
+    <th style="padding:7px 6px 7px 10px;text-align:left;font-size:13px;color:#0c4a6e;font-weight:700;width:88px;box-sizing:border-box;white-space:nowrap">通路類型</th>
+    ${recentMonths.map(m => `<th style="padding:5px 2px;text-align:center;font-size:10px;color:#0c4a6e;font-weight:700;white-space:nowrap">${m.slice(5)}</th>`).join('')}
+    <th style="padding:7px 8px 7px 4px;text-align:right;font-size:13px;color:#0c4a6e;font-weight:700;width:70px;box-sizing:border-box;white-space:nowrap">合計</th>
   </tr>`
 
   const tbody = data.map((row, ri) => {
@@ -444,12 +454,12 @@ function renderHeatmapHTML({ heatmapData }) {
       const pct = maxVal > 0 ? v / maxVal : 0
       const bg = v > 0 ? heatColor(pct) : '#f9fafb'
       const fg = pct > 0.55 ? '#fff' : '#374151'
-      return `<td style="padding:5px 3px;text-align:center;background:${bg};font-size:10px;font-weight:${pct > 0.3 ? '700' : '400'};color:${fg};white-space:nowrap">${v > 0 ? fmtN(v) : ''}</td>`
+      return `<td style="padding:5px 1px;text-align:center;background:${bg};font-size:10px;font-weight:${pct > 0.3 ? '700' : '400'};color:${fg};white-space:nowrap;overflow:hidden">${v > 0 ? fmtN(v).replace(" ", "") : ""}</td>`
     }).join('')
     return `<tr style="border-bottom:1px solid #f0f9ff">
-      <td style="padding:7px 10px;font-size:13px;font-weight:700;color:#1f2937;white-space:nowrap">${esc(row.channelType)}</td>
+      <td style="padding:7px 6px 7px 10px;font-size:13px;font-weight:700;color:#1f2937;white-space:normal;word-break:break-word;line-height:1.3">${esc(row.channelType)}</td>
       ${cells}
-      <td style="padding:7px 8px;text-align:right;font-size:13px;font-weight:700;color:#0c4a6e;font-family:monospace">${fmtN(rowTotal)}</td>
+      <td style="padding:7px 8px 7px 4px;text-align:right;font-size:13px;font-weight:700;color:#0c4a6e;font-family:monospace;white-space:nowrap">${fmtN(rowTotal)}</td>
     </tr>`
   }).join('')
 
@@ -457,9 +467,9 @@ function renderHeatmapHTML({ heatmapData }) {
   const colTotals = recentMonths.map(m => data.reduce((s, r) => s + (r[m] || 0), 0))
   const grandTotal = colTotals.reduce((s, v) => s + v, 0)
   const tfoot = `<tr style="background:#e0f2fe;border-top:2px solid #7dd3fc">
-    <td style="padding:7px 10px;font-size:13px;font-weight:800;color:#0c4a6e">月合計</td>
-    ${colTotals.map(v => `<td style="padding:5px 3px;text-align:center;font-size:10px;font-weight:700;color:#0369a1;font-family:monospace">${fmtN(v)}</td>`).join('')}
-    <td style="padding:7px 8px;text-align:right;font-size:13px;font-weight:800;color:#0c4a6e;font-family:monospace">${fmtN(grandTotal)}</td>
+    <td style="padding:7px 6px 7px 10px;font-size:13px;font-weight:800;color:#0c4a6e;white-space:nowrap">月合計</td>
+    ${colTotals.map(v => `<td style="padding:5px 1px;text-align:center;font-size:10px;font-weight:700;color:#0369a1;white-space:nowrap;overflow:hidden">${fmtN(v).replace(" ", "")}</td>`).join('')}
+    <td style="padding:7px 8px 7px 4px;text-align:right;font-size:13px;font-weight:800;color:#0c4a6e;font-family:monospace;white-space:nowrap">${fmtN(grandTotal)}</td>
   </tr>`
 
   return secCard(
@@ -488,13 +498,13 @@ function renderBrandChannelHTML({ brandData = [], channelData = [], channelTypeD
     return items.slice(0, max).map((d, i) => {
       const pct = total > 0 ? d.subtotal / total * 100 : 0
       return `<tr style="border-bottom:1px solid #f3f4f6;${i % 2 === 0 ? 'background:#fafafa' : ''}">
-        <td style="padding:6px 10px;text-align:center;width:24px">
+        <td style="padding:6px 2px 6px 10px;text-align:center">
           <span style="display:inline-block;width:18px;height:18px;border-radius:50%;background:${i < 3 ? color : '#e5e7eb'};color:${i < 3 ? '#fff' : '#6b7280'};font-size:13px;font-weight:800;line-height:18px;text-align:center">${i + 1}</span>
         </td>
-        <td style="padding:6px 8px;font-size:13px;font-weight:600;color:#1f2937;white-space:normal;word-break:break-word;line-height:1.35">${esc(d.name)}</td>
-        <td style="padding:6px 8px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827;white-space:nowrap">${fmtN(d.subtotal)}</td>
-        <td style="padding:6px 8px;text-align:right;font-size:13px;color:#9ca3af;white-space:nowrap">${pct.toFixed(0)}%</td>
-        <td style="padding:6px 8px;min-width:60px">${hBar(d.subtotal / maxV * 100, color, 5)}</td>
+        <td style="padding:6px 6px;font-size:13px;font-weight:600;color:#1f2937;white-space:normal;word-break:break-word;line-height:1.35">${esc(d.name)}</td>
+        <td style="padding:6px 6px;text-align:right;font-size:13px;font-weight:700;font-family:monospace;color:#111827;white-space:nowrap">${fmtN(d.subtotal)}</td>
+        <td style="padding:6px 4px;text-align:right;font-size:13px;color:#9ca3af;white-space:nowrap">${pct.toFixed(0)}%</td>
+        <td style="padding:6px 10px 6px 6px">${hBar(d.subtotal / maxV * 100, color, 5)}</td>
       </tr>`
     }).join('')
   }
@@ -503,15 +513,16 @@ function renderBrandChannelHTML({ brandData = [], channelData = [], channelTypeD
 
   return secCard(
     secHeader('品牌 & 通路分析', '品牌 TOP 12 / 通路 TOP 12 / 通路類型分布', '#d97706') +
-    `<div style="display:grid;grid-template-columns:1fr 1fr;gap:0">
+    `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0">
       <div style="border-right:1px solid #f3f4f6">
         <div style="padding:8px 12px;font-size:13px;font-weight:700;color:#92400e;border-bottom:1px solid #fef3c7;background:#fffbeb">✨ 品牌排行（前 12）</div>
         <table style="width:100%;border-collapse:collapse;table-layout:fixed">
           <thead><tr style="border-bottom:1px solid #fef3c7;background:#fffbeb">
-            <th style="padding:6px 10px;font-size:13px;color:#78350f;font-weight:700" colspan="2">品牌</th>
-            <th style="padding:6px 8px;text-align:right;font-size:13px;color:#78350f;font-weight:700;width:60px">金額</th>
-            <th style="padding:6px 8px;text-align:right;font-size:13px;color:#78350f;font-weight:700;width:38px">佔比</th>
-            <th style="padding:6px 8px;font-size:13px;color:#78350f;font-weight:700;width:64px">規模</th>
+            <th style="padding:6px 2px 6px 10px;width:38px;box-sizing:border-box"></th>
+            <th style="padding:6px 6px;text-align:left;font-size:13px;color:#78350f;font-weight:700">品牌</th>
+            <th style="padding:6px 6px;text-align:right;font-size:13px;color:#78350f;font-weight:700;width:76px;box-sizing:border-box">金額</th>
+            <th style="padding:6px 4px;text-align:right;font-size:13px;color:#78350f;font-weight:700;width:46px;box-sizing:border-box">佔比</th>
+            <th style="padding:6px 10px 6px 6px;font-size:13px;color:#78350f;font-weight:700;width:64px;box-sizing:border-box">規模</th>
           </tr></thead>
           <tbody>${renderMiniTable(brandData, '#d97706')}</tbody>
         </table>
@@ -520,10 +531,11 @@ function renderBrandChannelHTML({ brandData = [], channelData = [], channelTypeD
         <div style="padding:8px 12px;font-size:13px;font-weight:700;color:#0e7490;border-bottom:1px solid #a5f3fc;background:#ecfeff">🏪 通路排行（前 12）</div>
         <table style="width:100%;border-collapse:collapse;table-layout:fixed">
           <thead><tr style="border-bottom:1px solid #a5f3fc;background:#ecfeff">
-            <th style="padding:6px 10px;font-size:13px;color:#0e7490;font-weight:700" colspan="2">通路</th>
-            <th style="padding:6px 8px;text-align:right;font-size:13px;color:#0e7490;font-weight:700;width:60px">金額</th>
-            <th style="padding:6px 8px;text-align:right;font-size:13px;color:#0e7490;font-weight:700;width:38px">佔比</th>
-            <th style="padding:6px 8px;font-size:13px;color:#0e7490;font-weight:700;width:64px">規模</th>
+            <th style="padding:6px 2px 6px 10px;width:38px;box-sizing:border-box"></th>
+            <th style="padding:6px 6px;text-align:left;font-size:13px;color:#0e7490;font-weight:700">通路</th>
+            <th style="padding:6px 6px;text-align:right;font-size:13px;color:#0e7490;font-weight:700;width:76px;box-sizing:border-box">金額</th>
+            <th style="padding:6px 4px;text-align:right;font-size:13px;color:#0e7490;font-weight:700;width:46px;box-sizing:border-box">佔比</th>
+            <th style="padding:6px 10px 6px 6px;font-size:13px;color:#0e7490;font-weight:700;width:64px;box-sizing:border-box">規模</th>
           </tr></thead>
           <tbody>${renderMiniTable(channelData, '#0891b2')}</tbody>
         </table>
@@ -616,8 +628,23 @@ function _getHiddenRoot() {
   return _hiddenRoot
 }
 
+// 量版面用的 div 必須和 html2canvas 實際畫的那一份長得一樣，分頁點才會落在正確的位置：
+// html2canvas 畫的是文件的複本，而複本會被強制換字型、徽章會被改成置中（多 1px 內距）。
+// 以前只有複本套用這些調整，量到的高度和畫出來的高度對不上（各節差幾個到幾十個像素，有的偏高、有的偏低），
+// 結果是表格列被切在中間、一節最底下的內容落到畫布外或下一段。現在量測前就先套用同一套調整。
+const _CAPTURE_CLASS = 'pdf-capture-root'
+function _ensureCaptureStyle() {
+  if (document.getElementById('pdf-capture-style')) return
+  const s = document.createElement('style')
+  s.id = 'pdf-capture-style'
+  s.textContent = `.${_CAPTURE_CLASS}, .${_CAPTURE_CLASS} * { font-family: ${_FONT} !important; letter-spacing: 0 !important; }`
+  document.head.appendChild(s)
+}
+
 function _makeDiv(html, width, pad = '20px 24px') {
+  _ensureCaptureStyle()
   const d = document.createElement('div')
+  d.className = _CAPTURE_CLASS
   d.style.cssText = `
     position:absolute;top:0;left:0;
     width:${width}px;background:white;padding:${pad};
@@ -627,7 +654,22 @@ function _makeDiv(html, width, pad = '20px 24px') {
     visibility:visible;
   `
   d.innerHTML = html
+  fixBadgeCentering(d)
   return d
+}
+
+// 畫布上 yCss ~ bottomCss（CSS 像素）這一段是不是整片空白（接近白色）；讀不到像素時當作不是空白
+function _isBlankStrip(canvas, yCss, bottomCss) {
+  try {
+    const y0 = Math.max(0, Math.round(yCss * _SCALE))
+    const h = Math.min(canvas.height, Math.round(bottomCss * _SCALE)) - y0
+    if (h <= 0) return true
+    const data = canvas.getContext('2d').getImageData(0, y0, canvas.width, h).data
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) return false
+    }
+    return true
+  } catch { return false }
 }
 
 
@@ -640,6 +682,11 @@ export function fixBadgeCentering(scope) {
   if (!scope?.querySelectorAll) return
   scope.querySelectorAll('span,div,code').forEach(el => {
     if (el.children.length > 0) return
+    // 沒有文字的不是徽章（例如「相對規模」長條的有色部分：圓角＋寬高都有）。
+    // 把它改成 inline-flex 會讓它掉出 5~8px 高的外框而被裁掉，長條就只剩灰底
+    if (!el.textContent.trim()) return
+    // 已經處理過的不再處理（量測用的 div 先處理一次，html2canvas 的複本會再呼叫一次；重複處理會再多 1px 內距）
+    if (el.getAttribute('data-badge-fixed')) return
     const cls = typeof el.className === 'string' ? el.className : ''
     const st = el.getAttribute('style') || ''
     const inlineBadge = st.includes('border-radius')
@@ -655,6 +702,7 @@ export function fixBadgeCentering(scope) {
       el.style.boxSizing = 'border-box'
       // html2canvas 常把行內色塊文字畫偏下：微調基線補償
       el.style.paddingBottom = (parseFloat(el.style.paddingBottom) || 0) + 1 + 'px'
+      el.setAttribute('data-badge-fixed', '1')
     }
   })
 }
@@ -790,6 +838,10 @@ async function htmlToPagedCanvases(html, width = 750) {
   let continueTid = null   // 若不為 null，下一頁頂部需要重複表頭
 
   while (y < totalH) {
+    // 最後一個分頁點之後若只剩留白（容器底部的內距、卡片下邊界），不另外切成一條空白的圖。
+    // 是不是留白直接看畫布上那一段的像素，不用高度去猜——只要裡面有任何內容就照常切出來。
+    // 開頭 3px 不看：分頁點取整數，卡片下邊框常有一兩個像素的殘影落在分頁點之後
+    if (pages.length && !rowBreaks.some(rb => rb.y > y) && _isBlankStrip(fullCanvas, y + 3, totalH)) break
     const tInfo = continueTid ? tableData[continueTid] : null
     const theadReserve = tInfo ? tInfo.theadH + 4 : 0   // 為表頭預留空間
     const targetBottom = y + PAGE_PX - theadReserve
@@ -1024,7 +1076,8 @@ function renderYoYMoMHTML({ trendData = [] }) {
       const val = byYM[key] || 0
       const prevKey = `${parseInt(y) - 1}-${m}`
       const prev = byYM[prevKey] || 0
-      const yoy = prev > 0 ? (val - prev) / prev * 100 : null
+      // 這個月沒有資料（例如還沒到的月份）就不算年增率，否則會顯示成「— -100%」
+      const yoy = prev > 0 && val > 0 ? (val - prev) / prev * 100 : null
       const pct = maxVal > 0 ? val / maxVal : 0
       const bg = val > 0 ? heatColor(pct) : '#f9fafb'
       const fg = pct > 0.55 ? '#fff' : '#1f2937'

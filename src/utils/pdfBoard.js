@@ -33,7 +33,8 @@ function svgGauge(ratio, size = 170) {
     const a0 = Math.PI * (1 + from), a1 = Math.PI * (1 + to)
     const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0)
     const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1)
-    return `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 ${to - from > 0.5 ? 1 : 0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" stroke="${stroke}" stroke-width="${w2}" fill="none" stroke-linecap="round"/>`
+    // 半圓儀表的弧最多 180 度，大弧旗標一律是 0；原本超過一半就設成 1，弧會繞到下面（畫面外），只剩兩端的圓頭
+    return `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" stroke="${stroke}" stroke-width="${w2}" fill="none" stroke-linecap="round"/>`
   }
   return `<svg width="${size}" height="${size * 0.62}" viewBox="0 0 ${size} ${size * 0.62}">
     ${arc(0, 1, '#e5e7eb', 16)}
