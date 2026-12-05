@@ -5,6 +5,33 @@
  * 純函式，不相依 React／環境變數。
  */
 
+/**
+ * 依登記表（sales_batches）的狀態刪除批次的資料列：只刪「當下登記為 statuses 之一」的批次，一批一批指名刪。
+ * 匯入後清舊資料、整檔刪除、資料庫管理頁的「清理」都走這裡，不用「除了某一批以外全部刪」——
+ * 那種刪法在別的分頁／腳本同時匯入時，會把對方剛寫入、甚至已經生效的批次一起刪掉。
+ * 作廢（retired）的批次不會再被採用，所以「先查狀態、再刪」之間不會有批次從可刪變成不可刪。
+ *
+ * @param opts.sourceFile  只處理這個檔案；null 表示所有檔案
+ * @param opts.statuses    要刪的狀態，預設只刪作廢
+ * @returns 處理的批次數
+ */
+export async function deleteBatchRowsByStatus(client, { sourceFile = null, statuses = ['retired'], onBatch } = {}) {
+  let q = client.from('sales_batches').select('source_file,import_batch,status').in('status', statuses)
+  if (sourceFile != null) q = q.eq('source_file', sourceFile)
+  const { data, error } = await q
+  if (error) throw new Error(error.message || '讀取批次登記失敗')
+  let n = 0
+  for (const b of data || []) {
+    if (!statuses.includes(b.status)) continue   // 只信任資料庫回傳的狀態，不信任篩選條件一定有生效
+    const batch = Number(b.import_batch)
+    if (!b.source_file || !Number.isInteger(batch) || batch <= 0) continue
+    await deleteSalesChunked(client, b.source_file, { eqBatch: batch })
+    n++
+    onBatch?.(b)
+  }
+  return n
+}
+
 const START_WINDOW = 5000
 const MIN_WINDOW = 250
 const MAX_SHRINKS = 12

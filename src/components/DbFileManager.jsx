@@ -1,14 +1,15 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase, supabaseAdmin } from '../config/supabase'
-import { cacheDel, SALES_CACHE_KEY } from '../utils/salesCache'
-import { deleteSalesChunked } from '../utils/salesDelete'
+import { cacheDel } from '../utils/salesCache'
+import { MANIFEST_CACHE_KEY } from '../utils/salesBatches'
+import { deleteSalesChunked, deleteBatchRowsByStatus } from '../utils/salesDelete'
 
 /**
  * 資料庫資料管理 — 顯示 sales_data 實際內容（依檔案分組），可刪除
  * ・每列：檔名、筆數、日期範圍、金額、批次數
- * ・批次數 > 1 = 上傳中斷留下的重複資料 → 紅色警示＋「清理重複」保留筆數最多的批次（同筆數取最新）
- *   不保留「最新批次」：中斷留下的最新批次可能是殘缺的，保留它會刪掉完整的那批
- * ・刪除採分段刪（id 區間循環，逾時自動縮小區間重試）
+ * ・儀表板只讀每個檔案「生效」的那一個批次（資料庫 sales_batches 登記）；批次數 > 1 代表還有
+ *   沒刪掉的其他批次資料列（上傳中斷、舊批次沒清完）→「清理」保留生效批次、刪除其餘
+ * ・整檔刪除：先在登記表作廢（儀表板立刻不再讀到），再分段刪資料列（id 區間循環，逾時自動縮小區間重試）
  * ・新增資料＝上方「＋新增檔案」上傳（上傳會自動寫入資料庫）
  */
 const fmtW = v => {
@@ -19,28 +20,42 @@ const fmtW = v => {
 }
 const STORAGE_BUCKET = 'sales-files'
 
-/**
- * 清理重複時要保留的批次與各批次明細。
- * 函式有回 keep_batch 欄位就以它為準——null 代表資料庫端判斷不出哪一批才完整（例如未標記批次的列比任何批次都多），不可自動清理；
- * 只有舊版函式（沒有 keep_batch 欄位）才退回 latest_batch。批次 0＝未標記批次，不是可保留的對象。
- */
-function dedupPlan(f) {
-  const keep = 'keep_batch' in f ? f.keep_batch : f.latest_batch
-  const valid = keep != null && Number(keep) > 0
-  const detail = Array.isArray(f.batch_detail) ? f.batch_detail : []
-  const kept = valid ? detail.find(b => Number(b.batch) === Number(keep)) : null
-  const removeRows = valid ? detail.filter(b => Number(b.batch) !== Number(keep)).reduce((n, b) => n + Number(b.rows), 0) : 0
-  // 保留的批次若沒涵蓋全部日期範圍，代表被刪的批次裡有它沒有的資料
-  const gap = !!kept && (String(kept.min_date) > String(f.min_date) || String(kept.max_date) < String(f.max_date))
-  return { keep, valid, detail, kept, removeRows, gap }
-}
+const batchDetail = (f) => (Array.isArray(f.batch_detail) ? f.batch_detail : [])
 const batchRowsLabel = (b) => `${Number(b.rows).toLocaleString()} 筆${Number(b.batch) > 0 ? '' : '（未標記批次）'}　${b.min_date} ~ ${b.max_date}`
+const STALE_PENDING_MS = 60 * 60 * 1000   // 「寫入中」超過這麼久的批次視為中斷的匯入
+
+/**
+ * 清理計畫：依登記表「當下」的狀態決定每個批次的去留（reg＝這個檔案在 sales_batches 的所有登記列）。
+ *   生效 → 保留；作廢、來路不明 → 刪除；寫入中超過 1 小時 → 視為中斷的匯入，刪除；
+ *   寫入中不到 1 小時 → 可能有人正在匯入，略過；未標記批次（沒有批次編號的舊資料）→ 刪除。
+ * 沒有生效批次就不清理（valid=false）：那代表匯入進行中、或資料庫還在確認要採用哪一批。
+ */
+export function cleanupPlan(f, reg, now = Date.now()) {
+  const detail = batchDetail(f)
+  const rowsOf = (batch) => detail.find(b => Number(b.batch) === Number(batch))
+  const items = (reg || []).map(r => {
+    const d = rowsOf(r.import_batch)
+    const stale = r.status === 'pending' && now - new Date(r.created_at).getTime() > STALE_PENDING_MS
+    const action = r.status === 'active' ? 'keep'
+      : r.status === 'retired' || r.status === 'orphan' ? 'delete'
+      : stale ? 'abort' : 'skip'
+    return { batch: Number(r.import_batch), status: r.status, action, rows: d ? Number(d.rows) : Number(r.row_count) || 0, min_date: d?.min_date, max_date: d?.max_date }
+  })
+  const unmarked = rowsOf(0)
+  if (unmarked) items.push({ batch: 0, status: 'unmarked', action: 'delete', rows: Number(unmarked.rows), min_date: unmarked.min_date, max_date: unmarked.max_date })
+  const kept = items.find(i => i.action === 'keep')
+  const removing = items.filter(i => i.action === 'delete' || i.action === 'abort')
+  return { items, valid: !!kept, kept, removing, removeRows: removing.reduce((n, i) => n + i.rows, 0) }
+}
+const ACTION_LABEL = { keep: '✔ 保留（生效中）', delete: '✖ 刪除', abort: '✖ 刪除（中斷超過 1 小時的匯入）', skip: '－ 略過（可能正在匯入）' }
+const planLine = (i) => `${ACTION_LABEL[i.action]}　${i.rows.toLocaleString()} 筆${i.status === 'unmarked' ? '（未標記批次）' : ''}${i.min_date ? `　${i.min_date} ~ ${i.max_date}` : ''}`
 
 export default function DbFileManager({ canManage = true, client: clientProp = null }) {
   const [files, setFiles] = useState(null)   // null = 載入中
   const [busy, setBusy] = useState(null)     // 檔名 = 該列操作中
   const [msg, setMsg] = useState(null)
   const [loadFailed, setLoadFailed] = useState(false)   // 清單讀取失敗：資料庫內容不明，不可顯示成「沒有資料」
+  const [activeByFile, setActiveByFile] = useState({})  // 檔名 → 生效批次編號（讀不到登記表時為空物件）
   const client = clientProp || supabaseAdmin || supabase
 
   const load = useCallback(async () => {
@@ -52,6 +67,14 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
       setLoadFailed(true)
       setFiles([]); return
     }
+    // 先請資料庫把登記表對回實況（舊版程式寫入或刪除過資料時才會有變動），再讀各檔案的生效批次
+    let active = {}
+    try {
+      await client.rpc('sales_batches_reconcile')
+      const { data: reg, error: regErr } = await client.from('sales_batches').select('source_file,import_batch').eq('status', 'active')
+      if (!regErr) active = Object.fromEntries((reg || []).map(r => [r.source_file, r.import_batch]))
+    } catch { /* 讀不到登記表：清理功能會拒絕執行 */ }
+    setActiveByFile(active)
     setLoadFailed(false)
     setMsg(m => (m && !m.ok ? null : m))
     setFiles(data || [])
@@ -60,7 +83,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
   useEffect(() => { load() }, [load])
 
   const afterChange = async () => {
-    await cacheDel(SALES_CACHE_KEY)
+    await cacheDel(MANIFEST_CACHE_KEY)   // 下次開啟不直接秒開快取，先向資料庫確認
     await load()
   }
 
@@ -70,37 +93,71 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
     if (!window.confirm(`再次確認：真的要刪除「${f.source_file}」？`)) return
     setBusy(f.source_file); setMsg(null)
     try {
-      await deleteSalesChunked(client, f.source_file, {})
+      // 先作廢：這一步成功，儀表板就不會再讀到這個檔案；之後資料列刪得慢或沒刪完都不影響畫面
+      const { error: retireErr } = await client.rpc('sales_file_retire', { p_file: f.source_file })
+      if (retireErr) throw new Error(retireErr.message)
+      // 只刪「登記為作廢」的批次與未標記的舊資料列——不整檔一刀刪：
+      // 作廢之後若別的裝置剛好匯入了同名檔案，那個新批次不該被這裡刪掉
+      let leftover = false
+      try {
+        await deleteBatchRowsByStatus(client, { sourceFile: f.source_file, statuses: ['retired'] })
+        await deleteSalesChunked(client, f.source_file, { eqBatch: null })
+        await client.rpc('sales_batches_prune')
+      } catch { leftover = true }
       try {
         await client.storage.from(STORAGE_BUCKET).remove([
           `shared/${f.source_file}`, `shared/${f.source_file}.rows.json`,
         ])
       } catch { /* Storage 沒有同名檔就算了 */ }
       await afterChange()
-      setMsg({ ok: true, text: `已刪除「${f.source_file}」。重新整理頁面後圖表就會更新。` })
+      setMsg(leftover
+        ? { ok: true, text: `「${f.source_file}」已從儀表板移除。資料庫裡還有一部分資料列沒刪完（不會再被讀到），可稍後再按一次「刪除」清掉。` }
+        : { ok: true, text: `已刪除「${f.source_file}」。重新整理頁面後圖表就會更新。` })
     } catch (e) {
       setMsg({ ok: false, text: `刪除失敗：${e.message}` })
     } finally { setBusy(null) }
   }
 
-  // 清理重複批次：保留筆數最多的批次（同筆數取最新），其餘刪除
+  // 清理：保留生效批次（儀表板正在讀的那一批），刪除作廢／來路不明／中斷的批次與未標記的資料列。
+  // 哪一批生效、哪些可以刪，一律在按下的當下向資料庫確認——畫面上的清單可能是幾分鐘前讀的，
+  // 這段時間別的裝置可能已經匯入了新批次。刪除時也是指名刪「登記為可刪」的批次，不用「保留某一批、其餘全刪」。
   const handleDedup = async (f) => {
-    const { keep, valid, detail, removeRows, gap } = dedupPlan(f)
-    if (!valid) {
-      setMsg({ ok: false, text: `「${f.source_file}」無法自動判斷要保留哪個批次（含未標記批次的資料：${detail.map(batchRowsLabel).join('；') || '無明細'}），沒有執行清理。請先確認哪一批才是完整資料。` })
-      return
-    }
-    const lines = detail.map(b => `${Number(b.batch) === Number(keep) ? '✔ 保留' : '✖ 刪除'}　${batchRowsLabel(b)}`).join('\n')
-    const warn = gap ? '\n\n⚠ 保留的批次沒有涵蓋全部日期範圍，被刪除的批次裡可能有它沒有的資料。請先確認再執行。' : ''
-    if (!window.confirm(`「${f.source_file}」有 ${f.batches} 個批次（重複資料）。\n清理後保留筆數最多的一批（同筆數取最新），其餘刪除${removeRows ? `，共刪 ${removeRows.toLocaleString()} 筆` : ''}：\n\n${lines}${warn}\n\n確定執行？`)) return
     setBusy(f.source_file); setMsg(null)
     try {
-      await deleteSalesChunked(client, f.source_file, { keepBatch: keep })
+      try { await client.rpc('sales_batches_reconcile') } catch { /* 對帳失敗就以登記表現況為準 */ }
+      const { data: reg, error: regErr } = await client.from('sales_batches')
+        .select('import_batch,status,row_count,created_at').eq('source_file', f.source_file)
+      if (regErr) throw new Error(regErr.message)
+      // 各批次的筆數與日期範圍也重讀一次，確認框才會列出畫面載入之後才出現的批次；讀不到就用畫面上的
+      let current = f
+      try {
+        const { data: latest, error: listErr } = await client.rpc('get_sales_files')
+        if (!listErr) current = (latest || []).find(x => x.source_file === f.source_file) || f
+      } catch { /* 用畫面上的清單 */ }
+      const plan = cleanupPlan(current, reg)
+      if (!plan.valid) {
+        setMsg({ ok: false, text: `「${f.source_file}」目前沒有生效的批次（可能有匯入正在進行，或資料庫還在確認要採用哪一批：${batchDetail(f).map(batchRowsLabel).join('；') || '無明細'}），沒有執行清理。請稍後按「重新整理清單」再試。` })
+        return
+      }
+      if (!plan.removing.length) {
+        await load()
+        setMsg({ ok: true, text: `「${f.source_file}」沒有可以清理的資料${plan.items.some(i => i.action === 'skip') ? '（有一個批次可能正在匯入，先不動）' : ''}。` })
+        return
+      }
+      const lines = plan.items.map(planLine).join('\n')
+      if (!window.confirm(`「${f.source_file}」的清理內容（依資料庫目前的登記）：\n\n${lines}\n\n共刪 ${plan.removeRows.toLocaleString()} 筆，生效中的批次不受影響。確定執行？`)) return
+      // 中斷的匯入：資料庫確認它是從「寫入中」被作廢，才會進到下面的刪除
+      for (const i of plan.items.filter(x => x.action === 'abort')) {
+        await client.rpc('sales_batch_abort', { p_file: f.source_file, p_batch: i.batch })
+      }
+      await deleteBatchRowsByStatus(client, { sourceFile: f.source_file, statuses: ['retired', 'orphan'] })
+      if (plan.items.some(i => i.status === 'unmarked')) await deleteSalesChunked(client, f.source_file, { eqBatch: null })
+      try { await client.rpc('sales_batches_prune') } catch { /* 登記表稍後會自動整理 */ }
       await afterChange()
-      setMsg({ ok: true, text: `已清理「${f.source_file}」的重複批次。重新整理頁面後圖表就會更新。` })
+      setMsg({ ok: true, text: `已清理「${f.source_file}」生效批次以外的資料。` })
     } catch (e) {
       try { await load() } catch { /* 清單重讀失敗不影響訊息 */ }
-      setMsg({ ok: false, text: `清理失敗：${e.message}（已刪除的部分不影響保留的批次，可再按一次繼續）` })
+      setMsg({ ok: false, text: `清理失敗：${e.message}（已刪除的部分不影響生效中的批次，可再按一次繼續）` })
     } finally { setBusy(null) }
   }
 
@@ -131,7 +188,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
       )}
       {hasDup && (
         <div className="mt-2 px-3 py-2 rounded-xl text-sm bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 text-red-600 dark:text-red-400 font-semibold">
-          ⚠️ 偵測到重複批次（同檔案存了多份，金額會灌水）——請按該列的「清理重複」
+          ⚠️ 有檔案留著生效批次以外的資料列。儀表板只讀生效批次，圖表金額不受影響；但「AI 直查明細」與 LINE 月報是直接查資料表，仍可能重複計算——請按該列的「清理」
         </div>
       )}
 
@@ -167,7 +224,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
                     <td className="py-2.5 px-2 text-center">
                       {dup
                         ? <span className="text-xs px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-400"
-                            title={dedupPlan(f).detail.map(batchRowsLabel).join('｜')}>⚠️ {f.batches} 份</span>
+                            title={batchDetail(f).map(b => `${Number(b.batch) === Number(activeByFile[f.source_file]) ? '生效中 ' : ''}${batchRowsLabel(b)}`).join('｜')}>⚠️ {f.batches} 份</span>
                         : <span className="text-xs text-gray-400">1</span>}
                     </td>
                     {canManage && (
@@ -175,7 +232,7 @@ export default function DbFileManager({ canManage = true, client: clientProp = n
                         {dup && (
                           <button onClick={() => handleDedup(f)} disabled={working}
                             className="text-xs px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold mr-1.5">
-                            {working ? '處理中…' : '🧹 清理重複'}
+                            {working ? '處理中…' : '🧹 清理'}
                           </button>
                         )}
                         <button onClick={() => handleDelete(f)} disabled={working}

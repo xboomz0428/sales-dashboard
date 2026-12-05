@@ -311,10 +311,13 @@ function AppDashboard() {
       // replace：來源是資料庫全量（快取或最新），直接取代——
       // 這樣「快取先顯示 → 背景抓到最新」時，被刪除的資料列也會正確消失
       finalRows = rows
-      setUploadHistory(fileNames.map(name => ({
-        id: name, name, addedCount: 0, duplicateCount: 0,
-        time: '雲端載入', dateRange: null,
-      })))
+      // keepHistory：上傳後以資料庫內容重讀畫面時，保留剛才的上傳記錄
+      if (!options.keepHistory) {
+        setUploadHistory(fileNames.map(name => ({
+          id: name, name, addedCount: 0, duplicateCount: 0,
+          time: '雲端載入', dateRange: null,
+        })))
+      }
     } else {
       const existingKeys = new Set(prev.map(r => r._key))
       const newRows = rows.filter(r => !existingKeys.has(r._key))

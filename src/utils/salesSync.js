@@ -7,10 +7,14 @@
  * 否則每次讀取失敗都會把所有檔案整批重匯一次：資料庫越忙越容易失敗、越失敗越重匯，
  * 匯到一半關掉分頁就會留下殘缺或重複的批次（2026-11-12 與 2026-12-05 的重複資料就是這樣來的）。
  *
- * @param stamp fetchDbStamp() 的結果：{ count, maxId, minId }，連不上資料庫時為 null
+ * @param manifest normalizeManifest() 整理過的生效批次清單；連不上資料庫或清單格式不對時為 null
  */
-export function shouldSyncStorageToDb(stamp) {
-  // 筆數為 0 且查不到任何一筆的 id，兩個條件都成立才算「確定是空的」
-  // （筆數查詢異常時可能回空值而被當成 0，不能單看筆數）
-  return !!stamp && Number(stamp.count) === 0 && !Number(stamp.maxId)
+export function shouldSyncStorageToDb(manifest) {
+  if (!manifest || !Array.isArray(manifest.batches)) return false
+  // 四個條件都成立才算「確定是空的」：沒有生效批次、資料表沒有任何列、
+  // 沒有正在寫入的批次（別的裝置可能正在匯入）、沒有尚未被採用的批次
+  return manifest.batches.length === 0
+    && manifest.tableHasRows === false
+    && !Number(manifest.pending)
+    && !Number(manifest.orphan)
 }

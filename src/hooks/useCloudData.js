@@ -7,13 +7,18 @@
  *   • 產品成本   → Supabase DB 資料表: user_costs
  *
  * 登入後優先從 sales_data 資料表讀取，無需重新解析 Excel 檔案。
- * 上傳新檔時，依 _key 去重：重複則跳過，新資料才寫入。
+ * 資料庫的 sales_batches 登記每個（檔名, 批次）的狀態，只讀「生效」批次；
+ * 上傳新檔＝寫入新批次 → 資料庫驗證筆數 → 同一個交易內切換生效批次（見 importRowsToDb）。
  */
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase, supabaseAdmin, supabaseReady } from '../config/supabase'
 import { processExcelFile } from '../utils/dataProcessor'
-import { cacheGet, cacheSet, cacheDel, SALES_CACHE_KEY } from '../utils/salesCache'
-import { deleteSalesChunked } from '../utils/salesDelete'
+import { cacheGet, cacheSet, cacheDel, cacheKeys } from '../utils/salesCache'
+import {
+  MANIFEST_CACHE_KEY, batchCacheKey, normalizeManifest, manifestSignature, planSlices,
+  fetchBatchArrays, decodeBatchRows, combineRows, staleCacheKeys,
+} from '../utils/salesBatches'
+import { deleteSalesChunked, deleteBatchRowsByStatus } from '../utils/salesDelete'
 import { shouldSyncStorageToDb } from '../utils/salesSync'
 
 const storageReader  = supabaseAdmin || supabase
@@ -21,8 +26,6 @@ const STORAGE_BUCKET = 'sales-files'
 const SHARED_FOLDER  = 'shared'
 const LS_COSTS       = 'product_costs'
 const DB_TABLE       = 'sales_data'
-const DB_PAGE_SIZE   = 1000   // Supabase 每次最多回傳筆數
-const DB_BATCH_SIZE  = 500    // upsert 每批筆數
 
 const sharedPath = (filename) =>
   filename ? `${SHARED_FOLDER}/${filename}` : SHARED_FOLDER
@@ -51,27 +54,6 @@ function rowToDb(r, sourceFile, batch) {
   }
 }
 
-function rowFromDb(r) {
-  return {
-    date:         r.date,
-    yearMonth:    r.year_month,
-    year:         r.year,
-    month:        r.month,
-    channel:      r.channel      ?? '',
-    channelType:  r.channel_type ?? '',
-    brand:        r.brand        ?? '',
-    agentType:    r.agent_type   ?? '',
-    product:      r.product      ?? '',
-    orderId:      r.order_id     ?? '',
-    customer:     r.customer     ?? '',
-    quantity:     r.quantity     ?? 0,
-    subtotal:     r.subtotal     ?? 0,
-    total:        r.total        ?? 0,
-    discountRate: r.discount_rate ?? 0,
-    _key:         r._key,
-  }
-}
-
 // ─── 具逾時的查詢包裝：supabase-js 本身無逾時，連線僵死會讓頁面永遠轉圈 ──────
 async function withTimeout(builder, ms = 20000) {
   const ctrl = new AbortController()
@@ -83,187 +65,121 @@ async function withTimeout(builder, ms = 20000) {
   } finally { clearTimeout(t) }
 }
 
-// ─── 資料庫戳記：筆數 + 最大/最小 id，用來判斷本地快取是否過期＋id 區間切片 ───
-async function fetchDbStamp() {
+// ─── 生效批次清單（get_sales_manifest）──────────────────────────────────────────
+// 資料庫的 sales_batches 登記每個（檔名, 批次）是寫入中／生效／作廢；儀表板只讀生效批次。
+// 一個請求就知道現在該讀哪些批次、各有幾筆、id 範圍在哪——同時用來判斷本機快取是否還是最新。
+const dbClient = () => supabaseAdmin || supabase
+
+async function fetchManifest() {
   try {
-    const client = supabaseAdmin || supabase
-    const { count, error } = await withTimeout(
-      client.from(DB_TABLE).select('*', { count: 'exact', head: true }), 15000)
-    if (error) throw error
-    const { data: maxRow, error: e2 } = await withTimeout(
-      client.from(DB_TABLE).select('id').order('id', { ascending: false }).limit(1), 15000)
-    if (e2) throw e2
-    const { data: minRow } = await withTimeout(
-      client.from(DB_TABLE).select('id').order('id', { ascending: true }).limit(1), 15000)
-    return { count: count || 0, maxId: maxRow?.[0]?.id ?? 0, minId: minRow?.[0]?.id ?? 0 }
+    const { data, error } = await withTimeout(dbClient().rpc('get_sales_manifest'), 15000)
+    if (error) throw new Error(error.message)
+    return normalizeManifest(data)
   } catch { return null }
 }
 
-// ─── 壓縮版讀取（get_sales_compact RPC）──────────────────────────────────────
-// 回傳陣列格式、單一 jsonb 不受 max-rows 限制：141k 筆約 8 個請求（原本 142 個）
-const COMPACT_CHUNK = 20000
-const COMPACT_CONCURRENCY = 6
-const COMPACT_COLS = ['_key','date','yearMonth','year','month','channel','channelType','brand','agentType','product','orderId','customer','quantity','subtotal','total','discountRate']
-
-function rowFromCompact(a) {
-  const r = {}
-  COMPACT_COLS.forEach((k, i) => { r[k] = a[i] })
-  for (const k of ['channel','channelType','brand','agentType','product','orderId','customer']) r[k] = r[k] ?? ''
-  for (const k of ['quantity','subtotal','total','discountRate']) r[k] = r[k] ?? 0
-  return r
+// 對帳：請資料庫依資料表實況把登記表對回來（舊版程式寫入或刪除過資料時才需要）
+async function reconcileBatches() {
+  try {
+    const { error } = await withTimeout(dbClient().rpc('sales_batches_reconcile'), 20000)
+    return !error
+  } catch { return false }
 }
 
-// v2：payload 少了 _key 與 yearMonth/year/month（傳輸量約 −40%），前端由 date 導出並重建 _key
-const COMPACT2_COLS = ['date','channel','channelType','brand','agentType','product','orderId','customer','quantity','subtotal','total','discountRate']
-
-function rowFromCompact2(a, idx) {
-  const r = {}
-  COMPACT2_COLS.forEach((k, i) => { r[k] = a[i] })
-  for (const k of ['channel','channelType','brand','agentType','product','orderId','customer']) r[k] = r[k] ?? ''
-  for (const k of ['quantity','subtotal','total','discountRate']) r[k] = r[k] ?? 0
-  const d = r.date || ''
-  r.yearMonth = d.slice(0, 7)
-  r.year = d.slice(0, 4)
-  r.month = d.slice(5, 7)
-  r._key = `id:${r.orderId}|prod:${r.product}|sub:${r.subtotal}|qty:${r.quantity}#${idx}`
-  return r
+// 讀清單；資料庫表示登記與實況可能不符時，先對帳再重讀一次
+async function fetchManifestReconciled() {
+  const first = await fetchManifest()
+  if (!first?.needsReconcile) return first
+  await reconcileBatches()
+  return (await fetchManifest()) || first
 }
 
-async function loadRowsFromDbCompact(totalCount, stamp = null, onProgress = null) {
-  const client = supabaseAdmin || supabase
-
-  // ── v3 快速路：id 區間切片（每個分頁只掃自己的索引範圍，總工作量線性）────────
-  // v2 的 OFFSET 分頁在 13 萬筆後呈平方成長（第 N 頁要先走過前面所有列），小型方案 CPU 會被塞爆。
-  if (stamp?.maxId > 0) {
-    try {
-      const pages = Math.max(1, Math.ceil(totalCount / COMPACT_CHUNK))
-      const lo = (stamp.minId ?? 1) - 1
-      const span = stamp.maxId - lo
-      const step = Math.ceil(span / pages)
-      const ranges = []
-      for (let s = lo; s < stamp.maxId; s += step) ranges.push([s, Math.min(s + step, stamp.maxId)])
-      const results = new Array(ranges.length)
-      let nextIdx = 0, failed = null, done = 0
-      async function worker3() {
-        while (failed == null) {
-          const p = nextIdx++
-          if (p >= ranges.length) break
-          const [from, to] = ranges[p]
-          let { data, error } = await withTimeout(client.rpc('get_sales_compact3', { p_from_id: from, p_to_id: to }))
-          if (error) {
-            await new Promise(r => setTimeout(r, 600))
-            ;({ data, error } = await withTimeout(client.rpc('get_sales_compact3', { p_from_id: from, p_to_id: to })))
-          }
-          if (error) { failed = error; break }
-          results[p] = (data || []).map((a, i) => rowFromCompact2(a, p * 1e6 + i + 1))
-          done++
-          onProgress?.(done, ranges.length)
-        }
-      }
-      // 併發 3：id 範圍掃描本身很便宜，低併發避免小型方案 CPU 互搶
-      await Promise.all(Array.from({ length: Math.min(3, ranges.length) }, () => worker3()))
-      if (!failed) {
-        const all = results.flat()
-        all.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
-        return all
-      }
-      console.warn('[loadRowsFromDbCompact] v3 失敗，退回 v2:', failed.message)
-    } catch (e) {
-      console.warn('[loadRowsFromDbCompact] v3 例外，退回 v2:', e.message)
-    }
-  }
-
-  // ── v2/v1 OFFSET 分頁（相容舊路徑）──────────────────────────────────────────
-  const pages = Math.ceil(totalCount / COMPACT_CHUNK)
-  const results = new Array(pages)
-  let nextPage = 0
-  let useV2 = true   // v2 瘦身版優先；函式不存在或首發失敗時整條退回 v1
-  async function fetchChunk(p) {
-    const fn = useV2 ? 'get_sales_compact2' : 'get_sales_compact'
-    return withTimeout(client.rpc(fn, { p_offset: p * COMPACT_CHUNK, p_limit: COMPACT_CHUNK }), 30000)
-  }
-  async function worker() {
-    while (true) {
-      const p = nextPage++
-      if (p >= pages) break
-      // 單一 chunk 失敗（冷啟動偶發 5xx）重試一次再放棄，避免整條快速路退回慢速分頁
-      let { data, error } = await fetchChunk(p)
-      if (error && useV2 && p === 0) { useV2 = false; ({ data, error } = await fetchChunk(p)) }
-      if (error) {
-        await new Promise(r => setTimeout(r, 600))
-        ;({ data, error } = await fetchChunk(p))
-      }
-      if (error) throw error
-      results[p] = useV2
-        ? (data || []).map((a, i) => rowFromCompact2(a, p * COMPACT_CHUNK + i + 1))
-        : (data || []).map(rowFromCompact)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(COMPACT_CONCURRENCY, pages) }, () => worker()))
-  const all = results.flat()
-  all.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
-  return all
+async function fetchSlice(b, fromId, toId) {
+  const { data, error } = await withTimeout(dbClient().rpc('get_sales_batch_slice', {
+    p_file: b.source_file, p_batch: b.import_batch, p_from_id: fromId, p_to_id: toId,
+  }), 20000)
+  if (error) throw new Error(error.message)
+  return data || []
 }
 
-// ─── 從 DB 讀取所有銷售資料（並行分頁；作為 RPC 失敗時的 fallback）───────────
-const DB_SELECT_COLS = '_key,date,year_month,year,month,channel,channel_type,brand,agent_type,product,order_id,customer,quantity,subtotal,total,discount_rate'
-const DB_LOAD_CONCURRENCY = 6   // 同時抓幾頁（原本逐頁循序抓 140+ 次非常慢）
-
-async function loadRowsFromDb() {
-  const client = supabaseAdmin || supabase
-
-  // 先取總筆數，換算頁數，再以多個 worker 並行抓取各頁
-  const { count, error: cErr } = await client
-    .from(DB_TABLE)
-    .select('*', { count: 'exact', head: true })
-  if (cErr) throw cErr
-  if (!count) return []
-
-  const pages = Math.ceil(count / DB_PAGE_SIZE)
-  const results = new Array(pages)
-  let nextPage = 0
-
-  async function worker() {
-    while (true) {
-      const p = nextPage++
-      if (p >= pages) break
-      const from = p * DB_PAGE_SIZE
-      const { data, error } = await client
-        .from(DB_TABLE)
-        .select(DB_SELECT_COLS)
-        .order('date', { ascending: true })
-        .order('id', { ascending: true })   // 穩定次要排序，避免分頁時同日期資料列被跳過或重複
-        .range(from, from + DB_PAGE_SIZE - 1)
-      if (error) throw error
-      results[p] = (data || []).map(rowFromDb)
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.min(DB_LOAD_CONCURRENCY, pages) }, () => worker())
-  )
-
-  return results.flat()
+// 上次的清單所列的批次若本機都有完整快取，就先組出來顯示（秒開）；缺任何一個就回 null
+async function loadCachedByManifest(manifest) {
+  if (!manifest?.batches?.length) return null
+  const parts = await Promise.all(manifest.batches.map(b => cacheGet(batchCacheKey(b))))
+  const complete = parts.every((p, i) => Array.isArray(p?.rows) && p.rows.length === manifest.batches[i].row_count)
+  return complete ? combineRows(parts.map(p => p.rows)) : null
 }
 
-// ─── 匯入單一檔案的資料列至 DB（以 source_file 檔案層級冪等 + 寫入後驗證）──────
+/**
+ * 依清單取得所有生效批次的資料列：本機快取筆數與清單相符的批次直接用，其餘才向資料庫抓。
+ * 抓回的筆數與清單登記的不同時不寫入快取，並回報在 mismatched（由呼叫端決定怎麼處理）。
+ */
+async function loadRowsByManifest(manifest, onProgress) {
+  const parts = new Array(manifest.batches.length)
+  const need = []
+  await Promise.all(manifest.batches.map(async (b, i) => {
+    const c = await cacheGet(batchCacheKey(b))
+    if (Array.isArray(c?.rows) && c.rows.length === b.row_count) parts[i] = c.rows
+    else need.push(i)
+  }))
+  need.sort((a, b) => a - b)
+  const totalSlices = need.reduce((n, i) => n + planSlices(manifest.batches[i]).length, 0)
+  let done = 0
+  const mismatched = []
+  // 批次之間循序、批次內併發 3：小型主機同時處理太多請求會互相拖慢
+  for (const i of need) {
+    const b = manifest.batches[i]
+    const arrays = await fetchBatchArrays(b, fetchSlice, { onSlice: () => { done++; onProgress?.(done, totalSlices) } })
+    const rows = decodeBatchRows(arrays, b)
+    parts[i] = rows
+    if (rows.length === b.row_count) cacheSet(batchCacheKey(b), { rows, savedAt: Date.now() })
+    else mismatched.push({ source_file: b.source_file, expected: b.row_count, got: rows.length })
+  }
+  return { rows: combineRows(parts), mismatched, fetchedBatches: need.length }
+}
+
+// 清掉本機已經用不到的快取（不在清單裡的批次、舊版的整份快取）
+async function dropStaleCache(manifest) {
+  for (const k of staleCacheKeys(await cacheKeys(), manifest)) await cacheDel(k)
+}
+
+const mismatchText = (list) => list
+  .map(m => `「${m.source_file}」登記 ${m.expected.toLocaleString()} 筆、讀到 ${m.got.toLocaleString()} 筆`)
+  .join('；')
+
+// ─── 匯入單一檔案的資料列至 DB（登記批次 → 寫入 → 資料庫驗證並原子切換）────────
 //
-// 安全順序（避免上傳中途失敗造成資料遺失）：
-//   1. 以新的 import_batch 整批插入該檔案的所有資料列
-//   2. 驗證資料庫實際收到的筆數 == 送出的筆數，不符則清掉這批並丟出錯誤
-//   3. 確認新資料到位後，才刪除同一檔案的「舊批次」資料
-// 這樣就算插入到一半失敗，舊資料仍完整存在，重新上傳即可恢復。
-// 分段刪除：大量刪除單一語句會逾時（14 萬列 > statement_timeout），
-// 改成「找最小 id → 刪一段 id 區間」循環；逾時會自動把區間減半重試（見 utils/salesDelete.js）。
-async function deleteBatchChunked(client, sourceFile, { eqBatch, neqBatch } = {}) {
-  await deleteSalesChunked(client, sourceFile, { eqBatch, neqBatch, table: DB_TABLE })
+//   1. sales_batch_begin：把這次的批次登記為「寫入中」（讀取不採用）
+//   2. 以新的 import_batch 整批插入該檔案的所有資料列
+//   3. sales_batch_commit：資料庫點實際筆數，等於送出筆數才在同一個交易內
+//      把同檔案原本生效的批次設為作廢、這一批設為生效
+//   4. 之後才刪除作廢批次的資料列——刪得慢或刪到一半失敗都不影響儀表板（作廢的批次不會被讀到）
+// 任何一步失敗，原本生效的批次都維持原狀；這次寫入的資料只在確定「沒有生效」時才刪。
+// 分段刪除：大量刪除單一語句會逾時，改成「找最小 id → 刪一段 id 區間」循環（見 utils/salesDelete.js）。
+async function deleteBatchChunked(client, sourceFile, { eqBatch } = {}) {
+  await deleteSalesChunked(client, sourceFile, { eqBatch, table: DB_TABLE })
 }
 
 async function importRowsToDb(rows, sourceFile, onProgress) {
   if (!rows?.length) return { inserted: 0, verified: 0 }
   if (!sourceFile) throw new Error('缺少來源檔名，無法安全寫入資料庫')
-  const client = supabaseAdmin || supabase
+  const client = dbClient()
   const batch = Date.now()
+
+  const { error: beginErr } = await client.rpc('sales_batch_begin', { p_file: sourceFile, p_batch: batch })
+  if (beginErr) throw new Error(`無法開始匯入：${beginErr.message}`)
+
+  // 放棄這個批次。只有資料庫確認它是從「寫入中」被作廢，才刪它的資料列——
+  // 已經生效的批次絕不能刪（例如驗證其實成功、只是回應沒收到）。
+  // 沒刪完也無妨：作廢的批次不會被讀到。
+  const abandon = async () => {
+    try {
+      const { data: aborted, error } = await client.rpc('sales_batch_abort', { p_file: sourceFile, p_batch: batch })
+      if (error || aborted !== true) return
+      await deleteBatchChunked(client, sourceFile, { eqBatch: batch })
+      await client.rpc('sales_batches_prune')
+    } catch { /* 殘留的資料列不會被採用 */ }
+  }
 
   // 並行寫入（4 路 × 1000 筆），比逐批循序快數倍
   const INSERT_CHUNK = 1000
@@ -285,26 +201,37 @@ async function importRowsToDb(rows, sourceFile, onProgress) {
   }
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, () => worker()))
   if (failed) {
-    // 清掉這次未完成的批次，讓舊資料維持原狀
-    await deleteBatchChunked(client, sourceFile, { eqBatch: batch })
-    throw new Error(`寫入資料庫失敗：${failed.message}（已還原，請重新上傳）`)
+    await abandon()
+    throw new Error(`寫入資料庫失敗：${failed.message}（這次的資料沒有被採用，請重新上傳）`)
   }
 
-  // 寫入後驗證：本批實際筆數必須等於送出筆數
-  const { count, error: cErr } = await client
-    .from(DB_TABLE)
-    .select('*', { count: 'exact', head: true })
-    .eq('source_file', sourceFile)
-    .eq('import_batch', batch)
-  if (cErr) throw cErr
-  if (count !== rows.length) {
-    await deleteBatchChunked(client, sourceFile, { eqBatch: batch })
-    throw new Error(`寫入筆數不符（送出 ${rows.length}，實得 ${count}），已還原，請重新上傳`)
+  // 驗證筆數並生效（資料庫端在同一個交易內完成新舊批次的切換）
+  onProgress?.(100, '驗證並啟用新資料…')
+  const { error: commitErr } = await client.rpc('sales_batch_commit', {
+    p_file: sourceFile, p_batch: batch, p_expected_rows: rows.length,
+  })
+  if (commitErr) {
+    // 可能是驗證沒過，也可能是其實成功了、只是回應沒收到：先查這個批次實際的狀態再決定
+    const { data: reg, error: regErr } = await client.from('sales_batches').select('status')
+      .eq('source_file', sourceFile).eq('import_batch', batch).maybeSingle()
+    if (regErr) {
+      throw new Error(`無法確認匯入結果（${commitErr.message}）。請重新整理頁面看資料是否已更新，確認前先不要重傳。`)
+    }
+    if (reg?.status !== 'active') {
+      await abandon()
+      throw new Error(`${commitErr.message}（這次的資料沒有被採用，請重新上傳）`)
+    }
   }
 
-  // 新資料確認到位後，才移除同檔案的舊批次（分段刪，不會逾時）
+  // 新批次已生效。刪掉這個檔案「登記為作廢」的批次的資料列；沒清完只是多佔空間，不會被讀到。
+  // 不可以用「除了我這一批以外全部刪」：別的分頁或腳本可能正在匯入同一個檔，
+  // 它的批次可能還在寫入、甚至已經取代我成為生效批次，那樣刪會把對方的資料刪光。
   onProgress?.(100, '清除舊批次…')
-  await deleteBatchChunked(client, sourceFile, { neqBatch: batch })
+  let cleanupPending = false
+  try {
+    await deleteBatchRowsByStatus(client, { sourceFile, statuses: ['retired'] })
+    await client.rpc('sales_batches_prune')
+  } catch { cleanupPending = true }
 
   // 跨檔名重疊偵測：不同檔名涵蓋同一段日期（例如 new6月 與 znew6月）會重複計算
   let overlapFiles = []
@@ -320,7 +247,7 @@ async function importRowsToDb(rows, sourceFile, onProgress) {
     overlapFiles = [...new Set((ov || []).map(r => r.source_file))]
   } catch { /* 偵測失敗不影響匯入 */ }
 
-  return { inserted: rows.length, verified: count, overlapFiles }
+  return { inserted: rows.length, verified: rows.length, overlapFiles, cleanupPending, batch }
 }
 
 // ─── Hook ────────────────────────────────────────────────────────────────────
@@ -335,6 +262,10 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
   useEffect(() => { onDataLoadedRef.current  = onDataLoaded  }, [onDataLoaded])
   useEffect(() => { onCostsLoadedRef.current = onCostsLoaded }, [onCostsLoaded])
 
+  // 載入的先後順序：每次「從資料庫讀畫面」（開啟時的載入、上傳後的重讀）都取一個新號碼，
+  // 較早開始、較晚才完成的那一次不可以把畫面與快取蓋回舊資料。
+  const loadSeqRef = useRef(0)
+
   // ── 登入後初始化 ─────────────────────────────────────────────────────────
   useEffect(() => {
     if (!user) return
@@ -348,65 +279,79 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
 
   // ── 主要資料載入：優先從 DB，再 fallback Storage ─────────────────────────
   async function loadCloudFiles() {
+    const seq = ++loadSeqRef.current
+    const live = () => seq === loadSeqRef.current   // false＝之後又有新的載入開始了，這一次的結果作廢
+    const emit = (rows, names, opts) => { if (live()) onDataLoadedRef.current?.(rows, names, opts) }
     try {
       setSyncing(true)
-      let dbStamp = null   // 資料庫戳記；連不上資料庫時維持 null（決定後備載入後要不要寫回資料庫）
+      let dbManifest = null   // 生效批次清單；連不上資料庫時維持 null（決定後備載入後要不要寫回資料庫）
 
-      // ① 嘗試從 DB 讀取（本地快取優先 → 戳記比對 → 壓縮 RPC → 舊版分頁 fallback）
+      // ① 從 DB 讀取：本地快取先顯示 → 向資料庫要生效批次清單 → 只抓有變的批次
       if (supabaseReady) {
         setSyncStatus('讀取本地快取…')
-        const cached = await cacheGet(SALES_CACHE_KEY)
-        const stamp  = await fetchDbStamp()
-        dbStamp = stamp
-
-        // 快取有效（戳記一致）→ 秒開，結束
-        if (cached?.rows?.length && stamp &&
-            cached.stamp?.count === stamp.count && cached.stamp?.maxId === stamp.maxId) {
-          onDataLoadedRef.current?.(cached.rows, [], { replace: true })
-          setSyncStatus(`✓ 已載入 ${cached.rows.length.toLocaleString()} 筆（本地快取，資料為最新）`)
-          setTimeout(() => setSyncStatus(''), 4000)
-          setSyncing(false)
-          return
+        const lastManifest = normalizeManifest(await cacheGet(MANIFEST_CACHE_KEY))
+        const cachedRows = await loadCachedByManifest(lastManifest)
+        if (cachedRows) {
+          emit(cachedRows, [], { replace: true })
+          setSyncStatus('已載入快取，正在確認資料是否為最新…')
+        } else {
+          setSyncStatus('從資料庫讀取銷售資料…')
         }
 
-        // 連不上資料庫但有快取 → 先用快取撐著並提示
-        if (cached?.rows?.length && !stamp) {
-          onDataLoadedRef.current?.(cached.rows, [], { replace: true })
+        let manifest = await fetchManifestReconciled()
+        if (!live()) return
+        dbManifest = manifest
+
+        // 連不上資料庫（或清單讀不到）但有快取 → 先用快取撐著並提示
+        if (!manifest && cachedRows) {
           setSyncStatus('⚠️ 無法連線資料庫，目前顯示的是本地快取資料')
           setTimeout(() => setSyncStatus(''), 8000)
           setSyncing(false)
           return
         }
 
-        // 快取過期但先顯示，背景更新（使用者立刻有畫面）
-        if (cached?.rows?.length && stamp) {
-          onDataLoadedRef.current?.(cached.rows, [], { replace: true })
-          setSyncStatus('已載入快取，正在同步最新資料…')
-        } else {
-          setSyncStatus('從資料庫讀取銷售資料…')
+        // 清單與上次相同 → 快取就是最新資料，結束
+        if (manifest && cachedRows && manifestSignature(manifest) === manifestSignature(lastManifest)) {
+          setSyncStatus(`✓ 已載入 ${cachedRows.length.toLocaleString()} 筆（本地快取，資料為最新）`)
+          setTimeout(() => setSyncStatus(''), 4000)
+          setSyncing(false)
+          return
         }
 
-        if (stamp && stamp.count > 0) {
+        if (manifest && manifest.batches.length > 0) {
           try {
-            let dbRows
-            try {
-              dbRows = await loadRowsFromDbCompact(stamp.count, stamp,
-                (d, t) => setSyncStatus(`從資料庫讀取銷售資料…（${d}/${t}）`))   // 壓縮 RPC（v3 id 區間切片）
-            } catch (rpcErr) {
-              console.warn('[loadCloudFiles] 壓縮 RPC 失敗，改用分頁讀取:', rpcErr.message)
-              dbRows = await loadRowsFromDb()                      // 舊版分頁 fallback
+            const progress = (d, t) => setSyncStatus(`從資料庫讀取銷售資料…（${d}/${t}）`)
+            let res = await loadRowsByManifest(manifest, progress)
+            if (res.mismatched.length) {
+              // 讀到的筆數與登記不符（多半是舊版程式正在刪資料或剛匯入）：請資料庫對帳，再照新的清單讀一次
+              await reconcileBatches()
+              const again = await fetchManifest()
+              if (again?.batches.length) {
+                manifest = again
+                dbManifest = again
+                res = await loadRowsByManifest(again, progress)
+              }
             }
-            if (dbRows.length > 0) {
-              onDataLoadedRef.current?.(dbRows, [], { replace: true })
-              cacheSet(SALES_CACHE_KEY, { rows: dbRows, stamp, savedAt: Date.now() })
-              setSyncStatus(`✓ 已從資料庫載入 ${dbRows.length.toLocaleString()} 筆資料`)
+            if (!live()) return
+            emit(res.rows, [], { replace: true })
+            if (res.mismatched.length) {
+              // 不記住這份清單：下次開啟會重新向資料庫確認
+              cacheDel(MANIFEST_CACHE_KEY)
+              setSyncStatus(`⚠️ 資料庫裡的資料與登記不符（${mismatchText(res.mismatched)}），可能有匯入或刪除正在進行。目前顯示的是實際讀到的資料，請稍後重新整理；若持續出現，請到「工具 → 資料庫管理」檢查。`)
+              setTimeout(() => setSyncStatus(''), 15000)
+            } else {
+              cacheSet(MANIFEST_CACHE_KEY, manifest)
+              dropStaleCache(manifest)
+              setSyncStatus(res.fetchedBatches
+                ? `✓ 已從資料庫載入 ${res.rows.length.toLocaleString()} 筆資料`
+                : `✓ 已載入 ${res.rows.length.toLocaleString()} 筆（本地快取，資料為最新）`)
               setTimeout(() => setSyncStatus(''), 4000)
-              setSyncing(false)
-              return
             }
+            setSyncing(false)
+            return
           } catch (dbErr) {
-            console.warn('[loadCloudFiles] DB 讀取失敗，改用 Storage:', dbErr.message)
-            if (cached?.rows?.length) {
+            console.warn('[loadCloudFiles] DB 讀取失敗:', dbErr.message)
+            if (cachedRows) {
               // 已顯示快取，不再走 Storage 蓋掉
               setSyncStatus('⚠️ 資料庫同步失敗，目前顯示的是本地快取資料')
               setTimeout(() => setSyncStatus(''), 8000)
@@ -414,6 +359,20 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
               return
             }
           }
+        } else if (manifest && (manifest.tableHasRows || manifest.pending || manifest.orphan)) {
+          // 資料庫有資料，但沒有任何生效的批次（匯入進行中、或等待資料庫確認採用）。
+          // 不能當成「沒有資料」：有快取就維持顯示並提示；沒有快取才往下讀雲端檔案（只顯示、不寫回）。
+          if (cachedRows) {
+            setSyncStatus('⚠️ 資料庫的資料正在更新中，目前顯示的是本地快取資料；請稍後重新整理')
+            setTimeout(() => setSyncStatus(''), 10000)
+            setSyncing(false)
+            return
+          }
+        } else if (manifest && cachedRows) {
+          // 資料庫確定是空的，本機卻還有快取：資料已被刪除，畫面與快取一併清掉
+          emit([], [], { replace: true })
+          cacheDel(MANIFEST_CACHE_KEY)
+          dropStaleCache(manifest)
         }
       }
 
@@ -480,12 +439,13 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
         }
       }
 
+      if (!live()) return
       if (allRows.length) {
-        onDataLoadedRef.current?.(allRows, loadedFileNames)
+        emit(allRows, loadedFileNames)
 
         // 將 Storage 資料同步至 DB（背景執行，不阻塞 UI），每個檔案各自冪等匯入。
         // 只在資料庫確定是空的時候做；資料庫有資料但這次讀取失敗時不可重匯（見 utils/salesSync.js）
-        if (shouldSyncStorageToDb(dbStamp)) {
+        if (shouldSyncStorageToDb(dbManifest)) {
           ;(async () => {
             for (const pf of perFile) {
               try { await importRowsToDb(pf.rows, pf.name) }
@@ -512,11 +472,29 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
         setTimeout(() => setSyncStatus(''), 8000)
       }
     } catch (e) {
+      if (!live()) return
       setSyncStatus(`⚠️ 資料載入失敗：${e.message || '請確認網路連線'}`)
       setTimeout(() => setSyncStatus(''), 6000)
     } finally {
-      setSyncing(false)
+      if (live()) setSyncing(false)
     }
+  }
+
+  // ── 以資料庫目前的生效批次重讀畫面（匯入後用；只抓本機沒有的批次）──────────
+  // 讀不到（或資料庫沒有任何生效批次）就維持原畫面，回傳 false；成功回傳當時的生效批次清單。
+  // keepHistory：不清掉「上傳記錄」清單。
+  async function refreshFromDb() {
+    const seq = ++loadSeqRef.current   // 這之前開始、還沒跑完的載入一律作廢
+    try {
+      const manifest = await fetchManifestReconciled()
+      if (!manifest?.batches.length) return false
+      const res = await loadRowsByManifest(manifest)
+      if (seq !== loadSeqRef.current) return manifest   // 又有更新的載入開始了，畫面交給它
+      onDataLoadedRef.current?.(res.rows, [], { replace: true, keepHistory: true })
+      if (res.mismatched.length) cacheDel(MANIFEST_CACHE_KEY)
+      else { cacheSet(MANIFEST_CACHE_KEY, manifest); dropStaleCache(manifest) }
+      return manifest
+    } catch { return false }
   }
 
   // ── 載入成本 ─────────────────────────────────────────────────────────────
@@ -557,13 +535,16 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
       //    留下殘缺資料（這正是先前金額憑空消失的根源）。
       let dbMsg = ''
       let overlapWarn = null
+      let dbChanged = false
+      let myBatch = null
       if (rows?.length) {
         setSyncStatus(`寫入資料庫（${rows.length.toLocaleString()} 筆）…`)
-        const { verified, overlapFiles } = await importRowsToDb(rows, file.name,
+        const { verified, overlapFiles, cleanupPending, batch } = await importRowsToDb(rows, file.name,
           (pct, note) => setSyncStatus(note ? `寫入完成，${note}` : `寫入資料庫 ${pct}%（${rows.length.toLocaleString()} 筆）…`)
         )   // 失敗會 throw → 進 catch 明確報錯
-        dbMsg = `DB ✓ ${verified.toLocaleString()} 筆`
-        cacheDel(SALES_CACHE_KEY)   // 資料已變動，讓下次載入重新抓取
+        dbMsg = `DB ✓ ${verified.toLocaleString()} 筆${cleanupPending ? '；舊批次的資料列還沒刪完（不會被讀到）' : ''}`
+        dbChanged = true
+        myBatch = batch
         if (overlapFiles?.length) {
           overlapWarn = `⚠️ 「${file.name}」與既有檔案日期重疊：${overlapFiles.join('、')}——同期間會重複計算！若新檔已涵蓋舊檔內容，請到檔案管理刪除舊檔。`
         }
@@ -592,13 +573,23 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
         }
       }
 
-      if (overlapWarn) {
+      // 畫面改以資料庫為準：上傳當下畫面是「原有資料＋新檔」合併出來的，重傳同一個檔時會暫時多算一份
+      const refreshed = dbChanged ? await refreshFromDb() : true
+      const staleNote = refreshed ? '' : '。畫面還沒依資料庫更新，數字可能暫時多算，請重新整理頁面'
+
+      // 同一時間有另一個上傳（別的分頁、裝置或腳本）也匯入了這個檔名，而且比這次晚生效：
+      // 資料庫採用的是對方那一批，這次寫入的資料已被取代。畫面顯示的是目前生效的資料。
+      const nowActive = refreshed && refreshed !== true ? refreshed.batches.find(b => b.source_file === file.name) : null
+      if (myBatch != null && nowActive && nowActive.import_batch !== myBatch) {
+        setSyncStatus(`⚠️ ${file.name} 已寫入，但同一時間另一個上傳也匯入了這個檔名並取代了它；畫面顯示的是目前生效的那一份（${nowActive.row_count.toLocaleString()} 筆）`)
+        setTimeout(() => setSyncStatus(''), 12000)
+      } else if (overlapWarn) {
         setUploadErrors(prev => [...prev.filter(x => x.name !== file.name + '_overlap'), { name: file.name + '_overlap', reason: overlapWarn }])
-        setSyncStatus(`✓ ${file.name} 已同步（${dbMsg}），但偵測到日期重疊，請看警告`)
+        setSyncStatus(`✓ ${file.name} 已同步（${dbMsg}），但偵測到日期重疊，請看警告${staleNote}`)
         setTimeout(() => setSyncStatus(''), 10000)
       } else {
-        setSyncStatus(`✓ ${file.name} 已同步（${dbMsg}）`)
-        setTimeout(() => setSyncStatus(''), 3000)
+        setSyncStatus(`✓ ${file.name} 已同步（${dbMsg}）${staleNote}`)
+        setTimeout(() => setSyncStatus(''), refreshed ? 3000 : 10000)
       }
     } catch (e) {
       const rawMsg = e.message || '請確認網路連線'
@@ -606,8 +597,12 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
         ? 'BUCKET_NOT_FOUND'
         : rawMsg
       setUploadErrors(prev => [...prev.filter(x => x.name !== file.name), { name: file.name, reason: errMsg }])
-      setSyncStatus(`⚠️ ${file.name} 上傳失敗`)
-      setTimeout(() => setSyncStatus(''), 5000)
+      // 上傳沒有成功：畫面上已經併入的新檔資料並不在資料庫裡，改回資料庫實際的內容
+      const refreshed = await refreshFromDb()
+      setSyncStatus(refreshed
+        ? `⚠️ ${file.name} 上傳失敗（畫面已改回資料庫實際的內容）`
+        : `⚠️ ${file.name} 上傳失敗。畫面上仍包含這個檔案尚未存進資料庫的資料，請重新整理頁面`)
+      setTimeout(() => setSyncStatus(''), refreshed ? 5000 : 12000)
     } finally {
       setSyncing(false)
     }
@@ -639,7 +634,7 @@ export function useCloudData(user, onDataLoaded, onCostsLoaded) {
   const loadSpecificFiles = useCallback(async (filePaths) => {
     if (!filePaths?.length || !supabaseReady) return { rows: [], fileNames: [] }
 
-    cacheDel(SALES_CACHE_KEY)   // 備份還原會改變資料，快取作廢
+    cacheDel(MANIFEST_CACHE_KEY)   // 還原後畫面不是資料庫的內容；下次開啟重新向資料庫確認，不直接秒開快取
     setSyncing(true)
     setSyncStatus(`正在還原 ${filePaths.length} 個檔案…`)
 
