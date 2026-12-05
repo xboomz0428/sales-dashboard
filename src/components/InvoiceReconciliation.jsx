@@ -2,6 +2,9 @@ import { useState, useMemo, useCallback, useEffect } from 'react'
 import * as XLSX from 'xlsx'
 import { getInvoiceReminderEnabled, setInvoiceReminderEnabled } from './DashboardReminders'
 import InvoiceFileImport from './InvoiceFileImport'
+import { getStoredApiKey } from '../utils/ai'
+import { postGenerate } from '../utils/aiModels'
+import { getModelFor } from '../utils/aiModelConfig'
 import AnnualSummary from './AnnualSummary'
 import CustomerGroupManager from './CustomerGroupManager'
 import {
@@ -671,7 +674,7 @@ function InvoiceImportModal({ onClose, onImport, currentMonth, invoices }) {
   const [ocrError, setOcrError] = useState('')
   const [dragOver, setDragOver] = useState(false)
 
-  const apiKey = localStorage.getItem('google_ai_studio_api_key') || ''
+  const apiKey = getStoredApiKey()
 
   // 計算每筆資料的比對狀態（更新現有 / 新建草稿）
   const previewRows = useMemo(() => rows.map(r => {
@@ -719,28 +722,24 @@ function InvoiceImportModal({ onClose, onImport, currentMonth, invoices }) {
 
   // ── 圖片 OCR（Gemini Vision）───────────────────────────────────────────────
   const parseImageFile = async (file) => {
-    if (!apiKey) { setOcrError('請先在右上角「工具 → API Key」設定 Google AI Studio API Key'); return }
+    if (!apiKey) { setOcrError('請先點右上角 🔑 設定 Google AI Studio API Key'); return }
     setOcrLoading(true); setOcrError('')
     try {
       const base64 = await fileToBase64(file)
       const mimeType = file.type || 'image/jpeg'
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [
-              { inlineData: { mimeType, data: base64 } },
-              { text: '請從這張圖片提取所有發票或銷售記錄資料，以純 JSON 陣列回傳（不要加 markdown 代碼區塊）。每筆物件包含：customer（客戶/店家名稱，字串）、month（月份 YYYY-MM，若無則空字串）、invoiceNo（發票號碼，字串）、amount（金額數字，若無則 null）、billingName（發票抬頭，若無則空字串）、taxId（統編，若無則空字串）。若圖片無發票資訊則回傳 []。' }
-            ]}],
-            generationConfig: { maxOutputTokens: 2048, temperature: 0.1 }
-          })
-        }
-      )
-      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error?.message || `HTTP ${res.status}`) }
+      const res = await postGenerate({
+        apiKey,
+        model: getModelFor('ocr'),
+        body: {
+          contents: [{ role: 'user', parts: [
+            { inlineData: { mimeType, data: base64 } },
+            { text: '請從這張圖片提取所有發票或銷售記錄資料，以純 JSON 陣列回傳（不要加 markdown 代碼區塊）。每筆物件包含：customer（客戶/店家名稱，字串）、month（月份 YYYY-MM，若無則空字串）、invoiceNo（發票號碼，字串）、amount（金額數字，若無則 null）、billingName（發票抬頭，若無則空字串）、taxId（統編，若無則空字串）。若圖片無發票資訊則回傳 []。' }
+          ]}],
+          generationConfig: { maxOutputTokens: 2048, temperature: 0.1 }
+        },
+      })
       const json = await res.json()
-      const text = json.candidates?.[0]?.content?.parts?.[0]?.text || '[]'
+      const text = (json.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('') || '[]'
       const m = text.match(/\[[\s\S]*\]/)
       if (!m) throw new Error('AI 回傳格式無法解析，請重試')
       const parsed = JSON.parse(m[0])

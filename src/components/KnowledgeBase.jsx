@@ -102,13 +102,14 @@ export default function KnowledgeBase({ brands = [], products = [], brandProduct
   // ── AI 草稿擬答 ──────────────────────────────────────────────────────────
   const aiDraft = async () => {
     const apiKey = getStoredApiKey()
-    if (!apiKey) { setMsg({ ok: false, text: '尚未設定 AI API Key（AI 分析頁左側可設定）' }); return }
+    if (!apiKey) { setMsg({ ok: false, text: '尚未設定 AI API Key（請點右上角 🔑）' }); return }
     if (!form.question.trim()) { setMsg({ ok: false, text: '請先輸入問題' }); return }
     setAiBusy(true)
     let acc = ''
     await new Promise((resolve) => {
       streamAnalysis({
         apiKey,
+        use: 'knowledge',
         prompt: `你是威斯邁國際（台灣母嬰多品牌經銷商，品牌含 BAILEY/HUGGER/miYim/好漢草等）的客服知識庫編輯。請為以下 FAQ 撰寫答案草稿：
 品牌：${form.brand || '（未指定）'}　產品：${form.product || '（未指定）'}
 問題：${form.question}

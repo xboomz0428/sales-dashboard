@@ -1,29 +1,35 @@
+import { postGenerate } from './aiModels'
+import { getModelFor } from './aiModelConfig'
+
 const LS_KEY = 'sdash_google_ai_key'
+const LEGACY_KEYS = ['google_ai_studio_api_key', 'sdash_anthropic_key']
+export const KEY_EVENT = 'sdash-ai-key'
 
 export function getStoredApiKey() {
   // 依序讀取所有已知 key 名稱（向下相容）
-  return (
-    localStorage.getItem(LS_KEY) ||
-    localStorage.getItem('google_ai_studio_api_key') ||
-    localStorage.getItem('sdash_anthropic_key') ||
-    ''
-  )
+  for (const k of [LS_KEY, ...LEGACY_KEYS]) {
+    const v = localStorage.getItem(k)
+    if (v) return v
+  }
+  return ''
 }
 
+// 全站只有這一個寫入點（右上角 🔑 與 AI 分析頁的輸入框都走這裡），舊名稱一併清掉，避免兩邊各存一把
 export function setStoredApiKey(key) {
-  localStorage.removeItem('sdash_anthropic_key') // 清除舊 key
+  for (const k of LEGACY_KEYS) localStorage.removeItem(k)
   if (key) localStorage.setItem(LS_KEY, key)
   else localStorage.removeItem(LS_KEY)
+  try { window.dispatchEvent(new Event(KEY_EVENT)) } catch { /* 非瀏覽器環境 */ }
 }
 
 // 呼叫 Google AI Studio (Gemini) API
-// opts.noThinking = true  → 關閉 Gemini 2.5 的思考模式（適合 JSON 輸出）
+// opts.use        → 用途代號（見 aiModels.js 的 AI_USES），模型依管理員的對應決定
+// opts.noThinking → 關閉思考模式（適合 JSON 輸出）；模型不支援關閉時會自動改為不帶此設定重送
 export async function callClaude(prompt, maxTokens = 1000, opts = {}) {
   const apiKey = getStoredApiKey()
   if (!apiKey) throw new Error('NO_API_KEY')
 
-  const model = 'gemini-2.5-flash'
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
+  const model = getModelFor(opts.use)
 
   const generationConfig = {
     maxOutputTokens: maxTokens,
@@ -35,20 +41,14 @@ export async function callClaude(prompt, maxTokens = 1000, opts = {}) {
     generationConfig.thinkingConfig = { thinkingBudget: 0 }
   }
 
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const resp = await postGenerate({
+    apiKey,
+    model,
+    body: {
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig,
-    }),
+    },
   })
-
-  if (!resp.ok) {
-    const err = await resp.json().catch(() => ({}))
-    const msg = err.error?.message || `HTTP ${resp.status}`
-    throw new Error(msg)
-  }
 
   const data = await resp.json()
 

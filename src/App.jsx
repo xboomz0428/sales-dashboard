@@ -1,5 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
-import { getStoredApiKey, setStoredApiKey } from './utils/ai'
+import { getStoredApiKey, KEY_EVENT } from './utils/ai'
+import { loadModelConfig } from './utils/aiModelConfig'
+import AiSettingsModal from './components/AiSettingsModal'
 import { processExcelFile } from './utils/dataProcessor'
 import { useSalesData } from './hooks/useSalesData'
 import { useDarkMode } from './hooks/useDarkMode'
@@ -336,8 +338,17 @@ function AppDashboard() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [dashboardOpen, setDashboardOpen] = useState(false)
   const [keyModalOpen, setKeyModalOpen] = useState(false)
-  const [keyInput, setKeyInput] = useState('')
   const [keyHasValue, setKeyHasValue] = useState(() => !!getStoredApiKey())
+  // Key 可能在 🔑 視窗或 AI 分析頁被改，兩邊共用同一把，這裡跟著更新右上角的狀態
+  useEffect(() => {
+    const sync = () => setKeyHasValue(!!getStoredApiKey())
+    window.addEventListener(KEY_EVENT, sync)
+    return () => window.removeEventListener(KEY_EVENT, sync)
+  }, [])
+  // 登入後讀回管理員設定的「用途 → 模型」對應；讀不到就沿用這台裝置上次的設定
+  useEffect(() => {
+    if (isLoggedIn) loadModelConfig().catch(() => {})
+  }, [isLoggedIn])
   const [moreOpen, setMoreOpen] = useState(false)
   const [changelogOpen, setChangelogOpen] = useState(false)
   const [tabBarCollapsed, setTabBarCollapsed] = useState(false)
@@ -833,7 +844,7 @@ function AppDashboard() {
                       </button>
                     )}
                     {role !== 'viewer' && (
-                      <button onClick={() => { setKeyInput(getStoredApiKey()); setKeyModalOpen(true); setMoreOpen(false) }}
+                      <button onClick={() => { setKeyModalOpen(true); setMoreOpen(false) }}
                         className="flex items-center gap-3 w-full px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
                         🔑 API Key {keyHasValue && <span className="ml-auto text-emerald-500 text-xs">✓ 已設定</span>}
                       </button>
@@ -890,7 +901,7 @@ function AppDashboard() {
             )}
 
             {role !== 'viewer' && (
-              <button onClick={() => { setKeyInput(getStoredApiKey()); setKeyModalOpen(true) }}
+              <button onClick={() => setKeyModalOpen(true)}
                 title={keyHasValue ? 'API Key 已設定' : '尚未設定 API Key'}
                 className={`hidden sm:flex text-sm px-2.5 py-1.5 rounded-lg border transition-colors items-center gap-1 ${keyHasValue ? 'border-emerald-200 dark:border-emerald-700 text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/30' : 'border-amber-200 dark:border-amber-700 text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 hover:bg-amber-100 dark:hover:bg-amber-900/30'}`}>
                 🔑 <span className="hidden md:inline">{keyHasValue ? 'Key 已設定' : '設定 Key'}</span>
@@ -1438,44 +1449,8 @@ function AppDashboard() {
         brandData={brandData}
       />
 
-      {/* API Key Modal */}
-      {keyModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4" onClick={() => setKeyModalOpen(false)}>
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
-            <h3 className="text-lg font-bold text-gray-800 dark:text-gray-100 mb-1">🔑 設定 Google AI Studio API Key</h3>
-            <p className="text-sm text-gray-400 dark:text-gray-500 mb-4">
-              用於 AI 分析、目標建議、執行摘要等功能。Key 只存在你的瀏覽器，不會上傳。<br />
-              <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer" className="text-blue-500 hover:underline">→ 前往 Google AI Studio 取得 Key</a>
-            </p>
-            <input
-              type="password" value={keyInput} onChange={e => setKeyInput(e.target.value)}
-              placeholder="AIza..."
-              className="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-600 rounded-xl text-base font-mono focus:outline-none focus:border-blue-400 mb-4 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100"
-              autoFocus
-            />
-            <div className="flex gap-2 justify-end">
-              {keyHasValue && (
-                <button onClick={() => { setStoredApiKey(''); setKeyHasValue(false); setKeyModalOpen(false) }}
-                  className="px-4 py-2 rounded-xl border border-red-200 dark:border-red-700 text-red-600 dark:text-red-400 text-sm hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors">
-                  清除 Key
-                </button>
-              )}
-              <button onClick={() => setKeyModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-600 text-gray-500 dark:text-gray-400 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
-                取消
-              </button>
-              <button onClick={() => {
-                const k = keyInput.trim()
-                setStoredApiKey(k); setKeyHasValue(!!k); setKeyModalOpen(false)
-              }}
-                disabled={!keyInput.trim()}
-                className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors disabled:opacity-40">
-                儲存
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* AI 設定：API Key＋模型對應 */}
+      <AiSettingsModal open={keyModalOpen} onClose={() => setKeyModalOpen(false)} isAdmin={role === 'admin'} />
 
       <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
 
@@ -1484,6 +1459,7 @@ function AppDashboard() {
         onClose={() => setAiOpen(false)}
         onExportFullPDF={handleAIExportFullPDF}
         user={user}
+        isAdmin={role === 'admin'}
         salesData={{
           summary: aiSalesData.summary, filters,
           productData: aiSalesData.productData, brandData: aiSalesData.brandData,

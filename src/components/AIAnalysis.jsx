@@ -3,6 +3,11 @@ import * as XLSX from 'xlsx'
 import { buildAIPayload, buildPrompt, buildChatMessages, streamAnalysis } from '../utils/aiAnalyst'
 import { supabase, supabaseReady } from '../config/supabase'
 import { deepQuery } from '../utils/textToSql'
+import { getStoredApiKey, setStoredApiKey } from '../utils/ai'
+import { resolveModel, FALLBACK_MODEL } from '../utils/aiModels'
+import { saveModelForUse, getCachedModelList, refreshModelList } from '../utils/aiModelConfig'
+import { useAiModelConfig } from '../hooks/useAiModelConfig'
+import AiModelSelect from './AiModelSelect'
 import {
   RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
@@ -718,9 +723,22 @@ function HistoryPanel({ history, onLoad, onClear, onDelete }) {
 }
 
 // ─── Main Component ────────────────────────────────────────────────────────────
-export default function AIAnalysis({ open, onClose, salesData, onExportFullPDF, user }) {
-  const [apiKey, setApiKey] = useState(() => localStorage.getItem('google_ai_studio_api_key') || '')
-  const [aiModel, setAiModel] = useState(() => localStorage.getItem('google_ai_model') || 'gemini-2.5-flash')
+export default function AIAnalysis({ open, onClose, salesData, onExportFullPDF, user, isAdmin }) {
+  const [apiKey, setApiKey] = useState(() => getStoredApiKey())
+  // 模型不在這裡各自選：依管理員在 🔑 設定的「用途 → 模型」對應（管理員可在左側直接改「AI 分析」這一項）
+  const modelCfg = useAiModelConfig()
+  const aiModel = resolveModel(modelCfg, 'analysis')
+  const sqlModel = resolveModel(modelCfg, 'sql')
+  const [modelList, setModelList] = useState(() => getCachedModelList())
+  const [modelBusy, setModelBusy] = useState(false)
+  const [modelMsg, setModelMsg] = useState(null)   // { ok, text }
+  // Key 與模型清單可能剛在右上角 🔑 改過，每次開啟都重讀
+  useEffect(() => {
+    if (!open) return
+    setApiKey(getStoredApiKey())
+    setModelList(getCachedModelList())
+    setModelMsg(null)
+  }, [open])
   const [analysisType, setAnalysisType] = useState('comprehensive')
   const [streaming, setStreaming] = useState(false)
   const [output, setOutput] = useState('')
@@ -818,7 +836,7 @@ export default function AIAnalysis({ open, onClose, salesData, onExportFullPDF, 
     if (deepMode && question) {
       let deepInfo
       try {
-        const { sql, rows } = await deepQuery({ apiKey: apiKey.trim(), model: aiModel, question })
+        const { sql, rows } = await deepQuery({ apiKey: apiKey.trim(), model: sqlModel, question })
         deepInfo = { sql, rowCount: rows.length }
         deepCtx = `【系統已代為查詢資料庫（text-to-SQL）。請優先根據以下查詢結果回答並引用實際數字；結果為空就明說查無資料，不要編造】
 SQL：${sql}
@@ -887,12 +905,32 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
 
   function saveKey(k) {
     setApiKey(k)
-    localStorage.setItem('google_ai_studio_api_key', k)
+    setStoredApiKey(k.trim())
   }
 
-  function saveModel(m) {
-    setAiModel(m)
-    localStorage.setItem('google_ai_model', m)
+  // 管理員改「AI 分析」用的模型：寫回共用設定，所有使用者一起套用；m 為空字串＝跟隨預設模型
+  async function saveModel(m) {
+    setModelBusy(true); setModelMsg(null)
+    try {
+      // 只改「AI 分析」這一項；其餘項目以資料庫當下的設定為準（見 saveModelForUse）
+      await saveModelForUse('analysis', m)
+      setModelMsg({ ok: true, text: '已儲存，所有使用者共用' })
+    } catch (e) {
+      setModelMsg({ ok: false, text: `儲存失敗，模型沒有變更：${e.message}` })
+    }
+    setModelBusy(false)
+  }
+
+  async function reloadModels() {
+    setModelBusy(true); setModelMsg(null)
+    try {
+      const entry = await refreshModelList(apiKey)
+      setModelList(entry)
+      setModelMsg({ ok: true, text: `已抓到 ${entry.models.length} 個可用模型` })
+    } catch (e) {
+      setModelMsg({ ok: false, text: e.message === 'NO_API_KEY' ? '請先輸入 API Key' : e.message })
+    }
+    setModelBusy(false)
   }
 
   async function handleAnalyze() {
@@ -1215,16 +1253,29 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
               {/* Model */}
               <div>
                 <label className="block text-xs font-bold text-gray-400 dark:text-gray-500 mb-1 uppercase tracking-wider">模型</label>
-                <select
-                  value={aiModel}
-                  onChange={e => saveModel(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-300 bg-white"
-                >
-                  <option value="gemini-2.5-flash">2.5 Flash（推薦）</option>
-                  <option value="gemini-2.5-pro">2.5 Pro</option>
-                  <option value="gemini-2.0-flash">2.0 Flash</option>
-                  <option value="gemini-2.0-flash-lite">2.0 Flash Lite</option>
-                </select>
+                {isAdmin ? (
+                  <>
+                    <div className="flex gap-1.5">
+                      <AiModelSelect ariaLabel="AI 分析使用的模型" value={modelCfg.uses.analysis || ''} onChange={saveModel} disabled={modelBusy}
+                        models={modelList?.models || []}
+                        inheritLabel={`跟隨預設模型（${modelCfg.default || FALLBACK_MODEL}）`} />
+                      <button onClick={reloadModels} disabled={modelBusy || !apiKey.trim()} title="向 Google 重新抓取可用模型"
+                        className="flex-shrink-0 px-2.5 text-sm border border-gray-200 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 rounded-xl bg-white hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-40">
+                        {modelBusy ? '…' : '🔄'}
+                      </button>
+                    </div>
+                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                      {modelList?.models?.length ? '清單來自 Google，改了會套用到所有使用者。' : '還沒有模型清單，請按 🔄 抓取。'}其他功能的模型在右上角 🔑 設定。
+                    </p>
+                  </>
+                ) : (
+                  <p className="px-3 py-2 text-sm border border-gray-200 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 rounded-xl bg-white font-mono break-all">
+                    {aiModel}<span className="font-sans text-xs text-gray-400 dark:text-gray-500">　由管理員設定</span>
+                  </p>
+                )}
+                {modelMsg && (
+                  <p className={`text-xs mt-1 ${modelMsg.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`} role="status">{modelMsg.text}</p>
+                )}
               </div>
 
               {/* Analysis type */}

@@ -1,3 +1,6 @@
+import { postGenerate } from './aiModels'
+import { getModelFor } from './aiModelConfig'
+
 function fmtN(v) {
   if (v >= 1e8) return (v / 1e8).toFixed(0) + '億'
   if (v >= 1e4) return (v / 1e4).toFixed(0) + '萬'
@@ -326,30 +329,24 @@ ${kbContext}` : ''}`
 }
 
 /* messages: 多輪對話陣列 [{ role, parts }]；若只傳 prompt 則自動包裝 */
-export async function streamAnalysis({ apiKey, model, prompt, messages, onChunk, onDone, onError }) {
+/* use: 用途代號（見 aiModels.js 的 AI_USES）；沒傳 model 時依管理員的對應決定模型 */
+export async function streamAnalysis({ apiKey, model, use, prompt, messages, onChunk, onDone, onError }) {
   const CHUNK_TIMEOUT_MS = 30000  // 30 秒沒有新 chunk 視為卡住
   const abortCtrl = new AbortController()
-  const modelId = model || 'gemini-2.5-flash'
+  const modelId = model || getModelFor(use)
 
   try {
     const contents = messages ?? [{ role: 'user', parts: [{ text: prompt }] }]
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:streamGenerateContent?alt=sse&key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents,
-          generationConfig: { maxOutputTokens: 8192, temperature: 0.7 },
-        }),
-        signal: abortCtrl.signal,
-      }
-    )
-
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({ error: { message: response.statusText } }))
-      throw new Error(err.error?.message || `HTTP ${response.status}`)
-    }
+    const response = await postGenerate({
+      apiKey,
+      model: modelId,
+      stream: true,
+      body: {
+        contents,
+        generationConfig: { maxOutputTokens: 8192, temperature: 0.7 },
+      },
+      signal: abortCtrl.signal,
+    })
 
     const reader = response.body.getReader()
     const decoder = new TextDecoder()

@@ -188,6 +188,7 @@ export default function LineNotifyPanel({ salesData, invoiceRecords, allRows, co
           let acc = ''
           streamAnalysis({
             apiKey,
+            use: 'line',
             prompt: `你是威斯邁國際（台灣母嬰多品牌經銷商）的經營顧問。以下是本月經營月報數據，請用繁體中文寫「AI 洞察」：3 個重點觀察 + 1 個風險提醒 + 1 個下月具體行動建議。總長 ≤400 字、純文字（會發送到 LINE，禁用 markdown 符號與表格）、每點一行以「•」開頭、數字要引用月報內的實際數據。\n\n${monthlyPreview}`,
             onChunk: t => { acc += t },
             onDone: () => resolveP(acc.trim()),

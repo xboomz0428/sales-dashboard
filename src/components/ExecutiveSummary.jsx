@@ -409,7 +409,7 @@ export default function ExecutiveSummary({ summary, prevSummary, trendData, prod
 
 建議請具體可執行，不要泛泛而談。`
 
-      const text = await callClaude(prompt, 3000)
+      const text = await callClaude(prompt, 3000, { use: 'report' })
       if (!text || !text.trim()) {
         setAiError('AI 未回傳內容，請稍後再試或確認 API Key 是否有效。')
       } else {

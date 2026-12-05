@@ -1,23 +1,24 @@
 /**
- * Google Gemini API 工具函式
+ * Google Gemini API 工具函式（工具頁的 AI 文案產生器）
+ * Key：優先用右上角 🔑 存的那一把，沒有才用部署時設定的 VITE_GOOGLE_AI_KEY。
+ * 模型：依管理員在 🔑 設定的「AI 文案產生器」對應。
  */
-const API_KEY = import.meta.env.VITE_GOOGLE_AI_KEY
-const API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent'
+import { getStoredApiKey } from './ai'
+import { postGenerate } from './aiModels'
+import { getModelFor } from './aiModelConfig'
 
 export async function geminiGenerate(prompt) {
-  if (!API_KEY) throw new Error('未設定 VITE_GOOGLE_AI_KEY')
-  const res = await fetch(`${API_URL}?key=${API_KEY}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const apiKey = getStoredApiKey() || import.meta.env.VITE_GOOGLE_AI_KEY
+  if (!apiKey) throw new Error('尚未設定 AI API Key（請點右上角 🔑）')
+  const res = await postGenerate({
+    apiKey,
+    model: getModelFor('copy'),
+    body: {
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.8, maxOutputTokens: 2048 },
-    }),
+    },
   })
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}))
-    throw new Error(err?.error?.message || `HTTP ${res.status}`)
-  }
   const data = await res.json()
-  return data.candidates?.[0]?.content?.parts?.[0]?.text || ''
+  const parts = data.candidates?.[0]?.content?.parts || []
+  return parts.filter(p => !p.thought).map(p => p.text || '').join('')
 }

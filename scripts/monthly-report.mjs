@@ -7,6 +7,7 @@
  *
  * .env 需求：VITE_SUPABASE_URL、VITE_SUPABASE_SERVICE_KEY
  * 選配：GEMINI_API_KEY（有填才附 AI 摘要）；LINE_CHANNEL_TOKEN / LINE_TARGET_ID（覆寫面板設定）
+ *       GEMINI_MODEL（覆寫模型；沒填就用管理員在儀表板 🔑 為「LINE 月報洞察」選的模型）
  * 測試：node scripts/monthly-report.mjs --dry-run   # 只印訊息，不發送
  */
 import { readFileSync, existsSync } from 'fs'
@@ -14,6 +15,7 @@ import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { createClient } from '@supabase/supabase-js'
 import { formatMonthlyReport } from '../src/utils/lineMessage.js'
+import { resolveModel, cleanModelId, postGenerate } from '../src/utils/aiModels.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 function loadEnv() {
@@ -80,15 +82,21 @@ const GKEY = process.env.GEMINI_API_KEY
 if (GKEY) {
   try {
     const prompt = `你是威斯邁國際（台灣母嬰多品牌經銷商）的經營顧問。以下是本月經營月報數據，請用繁體中文寫「AI 洞察」：3 個重點觀察 + 1 個風險提醒 + 1 個下月具體行動建議。總長 ≤400 字、純文字（會發送到 LINE，禁用 markdown 符號與表格）、每點一行以「•」開頭、數字要引用月報內的實際數據。\n\n${message}`
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GKEY}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 1024 } }),
+    // 模型：.env 的 GEMINI_MODEL > 儀表板 🔑 的「LINE 月報洞察」對應（dashboard_settings.ai_model_config）
+    let model = cleanModelId(process.env.GEMINI_MODEL)
+    if (!model) {
+      const { data: cfgRow, error: cfgErr } = await supabase.from('dashboard_settings').select('value').eq('key', 'ai_model_config').maybeSingle()
+      if (cfgErr) console.warn('⚠️ 讀不到模型設定（' + cfgErr.message + '），改用起始模型')
+      model = resolveModel(cfgRow?.value, 'line')
+    }
+    console.log('🤖 AI 摘要使用模型：' + model)
+    const res = await postGenerate({
+      apiKey: GKEY, model,
+      body: { contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 1024 } },
     })
-    if (res.ok) {
-      const data = await res.json()
-      const ai = (data.candidates?.[0]?.content?.parts?.[0]?.text || '').trim()
-      if (ai) { message = `${message}\n\n🤖 AI 洞察\n${'─'.repeat(22)}\n${ai}`.slice(0, 4900); console.log('✅ 已附加 AI 摘要') }
-    } else console.warn('⚠️ Gemini 呼叫失敗（' + res.status + '），改發純統計版')
+    const data = await res.json()
+    const ai = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim()
+    if (ai) { message = `${message}\n\n🤖 AI 洞察\n${'─'.repeat(22)}\n${ai}`.slice(0, 4900); console.log('✅ 已附加 AI 摘要') }
   } catch (e) { console.warn('⚠️ AI 摘要失敗：' + e.message + '，改發純統計版') }
 } else console.log('ℹ️ 未設定 GEMINI_API_KEY，發送純統計版月報')
 

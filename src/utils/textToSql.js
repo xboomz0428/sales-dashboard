@@ -1,4 +1,6 @@
 import { supabase } from '../config/supabase'
+import { postGenerate } from './aiModels'
+import { getModelFor } from './aiModelConfig'
 
 /**
  * textToSql.js — AI 問答的「🔍 直查明細」模式
@@ -36,16 +38,18 @@ export async function generateSql({ apiKey, model, question, retryFeedback = nul
     `使用者的問題：${question}`,
     retryFeedback ? `\n你上次產生的 SQL：\n${prevSql}\n執行失敗，錯誤：${retryFeedback}\n請修正後重新輸出 SQL。` : '',
   ].join('\n')
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0.1 } }),
+  let res
+  try {
+    res = await postGenerate({
+      apiKey,
+      model: model || getModelFor('sql'),
+      body: { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0.1 } },
     })
-  if (!res.ok) throw new Error(`SQL 產生失敗（${res.status}）`)
+  } catch (e) {
+    throw new Error(`SQL 產生失敗：${e.message}`)
+  }
   const j = await res.json()
-  const text = j?.candidates?.[0]?.content?.parts?.map(p => p.text).join('') || ''
+  const text = j?.candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text || '').join('') || ''
   const sql = extractSql(text)
   if (!/^\s*(select|with)\b/i.test(sql)) throw new Error('AI 未產生有效的 SELECT 查詢')
   return sql
