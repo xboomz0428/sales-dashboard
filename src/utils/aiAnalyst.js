@@ -128,7 +128,32 @@ const COMPANY_CONTEXT = `## 受分析公司背景（請據此給出貼合實況�
 - 產業趨勢：台灣少子化使新生兒數逐年下滑（總市場萎縮），但「精緻育兒／單胎重壓／送禮彌月」使客單價與品質需求上升；耗材類（母乳袋、足浴包）具「回購」特性。
 - 合規紅線（務必遵守）：好漢草等草本／保健／清潔類，以及母嬰安全訴求，任何對外可用的文案或功效建議都必須符合台灣《藥事法》《食品安全衛生管理法》《化粧品衛生安全管理法》——嚴禁療效／醫療／誇大字眼；不確定的字詞請以 ⚠️「」標註並註明「需人工合規審查」（純文字標註，**嚴禁輸出任何 HTML 標籤**如 <span>）。`
 
-export function buildPrompt(dataJson, analysisType, filters) {
+// 使用者在「分析類型」之外另外寫的補充要求（選填）：長度上限，畫面的輸入框與這裡共用
+export const EXTRA_PROMPT_MAX = 1000
+
+// 把補充要求整理成 prompt 裡的一個小節；沒寫就回傳空字串（prompt 與沒有這個功能時完全相同）。
+// 它是「加強」所選類型的分析，不取代分析任務，也不推翻後面的可落地、合規與格式要求。
+// 截到上限；剛好切在一個表情符號（代理對）中間時，把落單的前半個也拿掉
+export function clampExtraPrompt(s) {
+  let t = String(s ?? '').slice(0, EXTRA_PROMPT_MAX)
+  const last = t.charCodeAt(t.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) t = t.slice(0, -1)
+  return t
+}
+
+export function buildExtraBlock(extraInstruction) {
+  const extra = clampExtraPrompt(String(extraInstruction ?? '').trim())
+  if (!extra) return ''
+  return `
+## 使用者這次的補充要求
+以下是使用者為這一次分析另外寫的要求。請在完成上面分析任務的同時優先回應它：它提到的面向要分析得更深入，它問的問題要用數據明確回答。它不取代上面的分析任務，也不能推翻下面的可落地要求、合規提醒與格式要求。
+「「「
+${extra}
+」」」
+`
+}
+
+export function buildPrompt(dataJson, analysisType, filters, extraInstruction = '') {
   const typePrompts = {
     comprehensive: `請針對以下所有面向進行完整分析，每個章節都要有具體數字支撐：
 1. **整體銷售績效評估**（含 YoY/MoM 趨勢、成長或衰退幅度與可能原因）
@@ -242,6 +267,7 @@ KPI 全部要是數字（金額、單數、回購率、拜訪家數），不准�
   }
 
   const filterCtx = buildFilterContext(filters)
+  const extraBlock = buildExtraBlock(extraInstruction)
   return `${filterCtx}${COMPANY_CONTEXT}
 
 你是一個由五位頂尖專家組成的商業顧問團隊，請整合以下視角進行分析，**必須用繁體中文**回答。所有建議必須有數據支撐，嚴禁空泛通用建議：
@@ -260,7 +286,7 @@ ${dataJson}
 
 ## 分析任務
 ${typePrompts[analysisType] || typePrompts.comprehensive}
-
+${extraBlock}
 **可落地要求（每個建議都要能執行）**：
 - 每個建議一律用這個結構表達：**現況數據佐證 → 具體動作 → 負責角色 → 時程 → 可衡量目標(KPI) → 預期效果/風險**。缺任何一項視為不合格。
 - 目標要用數字（例如「該通路客單價 X→Y」「回購率提升 N 個百分點」），不要「提升銷量」這種空話。

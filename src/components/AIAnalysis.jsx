@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import * as XLSX from 'xlsx'
-import { buildAIPayload, buildPrompt, buildChatMessages, streamAnalysis } from '../utils/aiAnalyst'
+import { buildAIPayload, buildPrompt, buildChatMessages, streamAnalysis, EXTRA_PROMPT_MAX, clampExtraPrompt } from '../utils/aiAnalyst'
+import { mergeAnalysisHistory } from '../utils/aiHistory'
 import { supabase, supabaseReady } from '../config/supabase'
 import { deepQuery } from '../utils/textToSql'
 import { getStoredApiKey, setStoredApiKey } from '../utils/ai'
@@ -737,6 +738,9 @@ export default function AIAnalysis({ open, onClose, salesData, onExportFullPDF, 
   const [streaming, setStreaming] = useState(false)
   const [output, setOutput] = useState('')
   const [currentType, setCurrentType] = useState('comprehensive')
+  // 補充要求（選填）：在所選分析類型的指令之外，使用者這次想加強或聚焦的方向
+  const [extraPrompt, setExtraPrompt] = useState('')
+  const [currentExtra, setCurrentExtra] = useState('')   // 畫面上這份報告產生時帶的補充要求
   const [error, setError] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [activeTab, setActiveTab] = useState('analysis') // 'analysis' | 'chart' | 'history'
@@ -881,12 +885,8 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
     if (!user || !supabaseReady) return
     setDbLoading(true)
     loadAnalysisFromDb(user).then(dbRecords => {
-      setHistory(prev => {
-        // 以 DB 記錄為主，local 只補充 fromDb 沒有的 id
-        const dbIds = new Set(dbRecords.map(r => String(r.id)))
-        const localOnly = prev.filter(r => !r.fromDb && !dbIds.has(String(r.id)))
-        return [...dbRecords, ...localOnly]
-      })
+      // 以 DB 記錄為主，local 只補充 fromDb 沒有的 id；DB 記錄沒有「補充要求」，用同一個 id 從本機記錄補回
+      setHistory(prev => mergeAnalysisHistory(dbRecords, prev))
       setDbLoading(false)
     })
   }, [open, user])
@@ -936,6 +936,8 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
     setCanManualContinue(false)
     setStreaming(true)
     setCurrentType(analysisType)
+    const extra = clampExtraPrompt(extraPrompt.trim())
+    setCurrentExtra(extra)
     setActiveTab('analysis')
     abortRef.current = false
     fullOutputRef.current = ''
@@ -945,7 +947,7 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
 
     // 建立原始 prompt 並儲存到 ref（供手動繼續使用）
     const dataJson = buildAIPayload(salesData)
-    const originalPrompt = buildPrompt(dataJson, analysisType, salesData.filters)
+    const originalPrompt = buildPrompt(dataJson, analysisType, salesData.filters, extra)
     originalPromptRef.current = originalPrompt
 
     // 單輪串流，回傳 finishReason
@@ -1022,6 +1024,7 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
         date: new Date().toLocaleDateString('zh-TW'),
         filename, savedPath, preview, content: fullOutput,
         fromDb: !!dbId,
+        ...(extra ? { extra } : {}),
       }
       addToHistory(entry)
       setHistory(prev => [entry, ...prev.filter(h => h.id !== entry.id)])
@@ -1089,6 +1092,7 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
         date: new Date().toLocaleDateString('zh-TW'),
         filename, savedPath, preview, content: fullOutput,
         fromDb: !!dbId,
+        ...(currentExtra ? { extra: currentExtra } : {}),
       }
       addToHistory(entry)
       setHistory(prev => [entry, ...prev.filter(h => h.id !== entry.id)])
@@ -1287,6 +1291,31 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
                       <div className={`text-xs mt-0.5 leading-tight ${analysisType === t.value ? 'text-white/70' : 'text-gray-400 dark:text-gray-500'}`}>{t.desc}</div>
                     </button>
                   ))}
+                </div>
+              </div>
+
+              {/* 補充要求（選填）：併入所選分析類型的指令 */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="ai-extra-prompt" className="block text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">補充要求（選填）</label>
+                  {extraPrompt && (
+                    <button type="button" onClick={() => setExtraPrompt('')} disabled={streaming}
+                      className="text-xs text-gray-400 hover:text-red-500 disabled:opacity-50">清除</button>
+                  )}
+                </div>
+                <textarea
+                  id="ai-extra-prompt"
+                  value={extraPrompt}
+                  onChange={e => setExtraPrompt(clampExtraPrompt(e.target.value))}
+                  maxLength={EXTRA_PROMPT_MAX}
+                  disabled={streaming}
+                  rows={4}
+                  placeholder={'想加強或聚焦的方向，例如：\n・特別分析 momo 通路下滑的原因\n・聚焦好漢草足浴包，給三個可執行的檔期'}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 placeholder-gray-300 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-300 dark:focus:ring-blue-600 resize-y disabled:opacity-60 leading-relaxed"
+                />
+                <div className="flex items-start justify-between gap-2 mt-1">
+                  <p className="text-xs text-gray-400 dark:text-gray-500 leading-snug">會和上面選的分析類型一起送給 AI；留空就只用分析類型。</p>
+                  <span className={`text-xs flex-shrink-0 tabular-nums ${extraPrompt.length >= EXTRA_PROMPT_MAX ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-gray-300 dark:text-gray-500'}`}>{extraPrompt.length}/{EXTRA_PROMPT_MAX}</span>
                 </div>
               </div>
 
@@ -1523,6 +1552,9 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
                 onLoad={(item) => {
                   setOutput(item.content)
                   setCurrentType(item.type)
+                  setCurrentExtra(typeof item.extra === 'string' ? item.extra : '')
+                  // 載入的是另一份報告：「繼續生成」接的是上一次分析的指令與內容，不能套在這份上
+                  setCanManualContinue(false)
                   setSaveStatus(item.fromDb ? 'saved:db' : (item.savedPath ? `saved:${item.savedPath}` : ''))
                   setActiveTab('analysis')
                 }}
@@ -1553,6 +1585,13 @@ ${deepCtx}` : question, attachments, kbContext: pickKbContext(question) })
                 <div className="flex flex-col items-center justify-center h-48 gap-3 mt-8">
                   <div className="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
                   <p className="text-base text-blue-600 dark:text-blue-400 font-medium">AI 正在分析中，請稍候...</p>
+                </div>
+              )}
+
+              {(output || streaming) && currentExtra && (
+                <div className="mb-4 px-3 py-2 rounded-xl border border-blue-100 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-900/20 text-sm text-gray-600 dark:text-gray-300">
+                  <span className="font-bold text-blue-700 dark:text-blue-300">📝 本次補充要求：</span>
+                  <span className="whitespace-pre-wrap break-words">{currentExtra}</span>
                 </div>
               )}
 
