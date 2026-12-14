@@ -5,6 +5,7 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Cell, LabelList,
 } from 'recharts'
 import ChartCard from '../ChartCard'
+import RevenueRankingPanel from '../RevenueRankingPanel'
 import { calcValueAxisWidth, getMaxValue } from '../../utils/chartUtils'
 import { festivalsByMonth } from '../../utils/lunarFestivals'
 
@@ -959,7 +960,7 @@ function MoMSection({ trendData, comparisonData, metric, chartStyle, periodYoY }
 }
 
 // ─── Main Export ──────────────────────────────────────────────────────────────
-export default function ComparisonChart({ comparisonData, trendData, periodYoY, filtered, metric }) {
+export default function ComparisonChart({ comparisonData, trendData, periodYoY, filtered, metric, rankDateBounds = null }) {
   const [activeSection, setActiveSection] = useState('yoy')
   const [selectedProduct, setSelectedProduct] = useState('')
   const [productQuery, setProductQuery] = useState('')
@@ -974,6 +975,7 @@ export default function ComparisonChart({ comparisonData, trendData, periodYoY, 
     { id: 'yoy', label: '年 對 年', icon: '📅', desc: 'YoY' },
     { id: 'qoq', label: '季 對 季', icon: '📊', desc: 'QoQ' },
     { id: 'mom', label: '月 對 月', icon: '📈', desc: 'MoM' },
+    { id: 'rank', label: '排行', icon: '🏆', desc: '年／月' },
   ]
 
   const products = useMemo(() =>
@@ -1143,12 +1145,14 @@ export default function ComparisonChart({ comparisonData, trendData, periodYoY, 
             ))}
           </div>
 
-          {/* Dynamic chart style selector */}
-          <ChartStyleSelector
-            options={currentStyleOptions}
-            value={currentStyle}
-            onChange={setCurrentStyle}
-          />
+          {/* Dynamic chart style selector（排行是表格，沒有圖表樣式可選） */}
+          {activeSection !== 'rank' && (
+            <ChartStyleSelector
+              options={currentStyleOptions}
+              value={currentStyle}
+              onChange={setCurrentStyle}
+            />
+          )}
         </div>
 
         {activeSection === 'yoy' && (
@@ -1176,6 +1180,9 @@ export default function ComparisonChart({ comparisonData, trendData, periodYoY, 
             chartStyle={momStyle}
             periodYoY={selectedProduct ? null : periodYoY}
           />
+        )}
+        {activeSection === 'rank' && (
+          <RevenueRankingPanel trendData={activeTrendData} metric={metric} firstDate={rankDateBounds?.firstDate} lastDate={rankDateBounds?.lastDate} embedded />
         )}
       </div>
     </ChartCard>

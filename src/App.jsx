@@ -4,6 +4,7 @@ import { loadModelConfig } from './utils/aiModelConfig'
 import AiSettingsModal from './components/AiSettingsModal'
 import { processExcelFile } from './utils/dataProcessor'
 import { useSalesData } from './hooks/useSalesData'
+import { scopeDateBounds } from './utils/revenueRanking'
 import { useDarkMode } from './hooks/useDarkMode'
 import { getDateRange } from './utils/dateUtils'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
@@ -560,6 +561,17 @@ function AppDashboard() {
   }, [saveCosts])
 
   const salesData = useSalesData(visibleRows, filters)
+  // 營收排行實際涵蓋的起訖日：這個帳號看得到的全部資料的第一天與最後一天（不受通路／品牌等篩選影響），
+  // 再與自訂的日期範圍取交集。排行用它判斷頭尾兩個月是不是只有半個月的資料
+  const rankDateBounds = useMemo(() => {
+    let first = '', last = ''
+    for (const r of visibleRows) {
+      if (typeof r.date !== 'string') continue
+      if (!first || r.date < first) first = r.date
+      if (r.date > last) last = r.date
+    }
+    return scopeDateBounds({ dataFirst: first, dataLast: last, rangeStart: filters.dateRange?.start, rangeEnd: filters.dateRange?.end })
+  }, [visibleRows, filters.dateRange])
 
   // AI 分析專用資料：只用「完整月份」（當月尚未過完，破碎資料會誤導分析）。
   // 僅在 AI 視窗開啟時才計算（平時傳空陣列，省效能）。
@@ -1214,14 +1226,14 @@ function AppDashboard() {
 
           {activeTab === 'summary' && meta && (
             <div data-pdf-section data-pdf-title="執行摘要">
-              <ExecutiveSummary summary={summary} prevSummary={prevYearSummary} trendData={trendData} metric={filters.metric} productData={productData} customerData={customerData} brandData={brandData} channelData={channelData} allRows={visibleRows} filters={filters} comparisonData={comparisonData} />
+              <ExecutiveSummary summary={summary} prevSummary={prevYearSummary} trendData={trendData} metric={filters.metric} productData={productData} customerData={customerData} brandData={brandData} channelData={channelData} allRows={visibleRows} filters={filters} comparisonData={comparisonData} rankDateBounds={rankDateBounds} />
               {perms.viewCosts && <RevenueExpensePanel filtered={filtered} productCosts={productCosts} monthlyExpenses={monthlyExpenses} />}
               {perms.viewCosts && <BrandPnlPanel filtered={filtered} productCosts={productCosts} monthlyExpenses={monthlyExpenses} excludeBrands={exclusionInfo.brands} />}
             </div>
           )}
           {activeTab === 'comparison' && meta && (
             <div data-pdf-section data-pdf-title="對比分析">
-              <ComparisonChart comparisonData={comparisonData} trendData={trendData} periodYoY={periodYoY} filtered={filtered} metric={filters.metric} />
+              <ComparisonChart comparisonData={comparisonData} trendData={trendData} periodYoY={periodYoY} filtered={filtered} metric={filters.metric} rankDateBounds={rankDateBounds} />
             </div>
           )}
           {activeTab === 'navigator' && meta && (

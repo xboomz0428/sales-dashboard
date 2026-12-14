@@ -1,6 +1,7 @@
 import { useMemo, useState, useCallback } from 'react'
 import { callClaude } from '../utils/ai'
 import { aiTextToPlain } from '../utils/aiText'
+import RevenueRankingPanel from './RevenueRankingPanel'
 import {
   LineChart, Line, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Cell,
@@ -205,7 +206,7 @@ function MultiYearMonthlyChart({ trendData, comparisonData, metric }) {
   )
 }
 
-export default function ExecutiveSummary({ summary, prevSummary, trendData, productData, customerData, brandData, channelData, metric, allRows, filters, comparisonData }) {
+export default function ExecutiveSummary({ summary, prevSummary, trendData, productData, customerData, brandData, channelData, metric, allRows, filters, comparisonData, rankDateBounds = null }) {
   // 通路/產品排名（含 vs 前一年同期）：視窗＝選取範圍內最新年度的月份，對比前一年同月份
   const rankYoY = (() => {
     if (!allRows?.length || !trendData?.length) return null
@@ -490,6 +491,9 @@ export default function ExecutiveSummary({ summary, prevSummary, trendData, prod
           ))}
         </div>
       )}
+
+      {/* 營收排行：依年度／依月份，含平均與排除突發高點後的平均 */}
+      {trendData?.length > 0 && <RevenueRankingPanel trendData={trendData} metric={metric} firstDate={rankDateBounds?.firstDate} lastDate={rankDateBounds?.lastDate} />}
 
       {/* ── AI 決策摘要（按鈕後顯示，置於年度比對前方）── */}
       {(aiText || aiError) && (
