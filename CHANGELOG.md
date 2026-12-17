@@ -1,5 +1,10 @@
 # 更新日誌 CHANGELOG
 
+## v0.0.166（2026-12-17）— 月費用：「震旦影印機計張費」已退租，不再列為還沒上傳
+
+- `src/utils/expenseMissing.js` 新增停用清單 `STOPPED_ITEMS`，目前只有「震旦影印機計張費」，從 2026 年 10 月起的月份不再比對（固定費用由 25 項變成 24 項）。
+- 2026 年 9 月以前的比對與既有的費用記錄沒有改動。
+
 ## v0.0.165（2026-12-17）— 📌 月費用：列出還沒上傳的費用（參考 2026 上半年）
 
 - 新增的檔案：`src/components/MissingExpensesPanel.jsx`（畫面）、`src/utils/expenseMissing.js`（比對）。改動的檔案：`src/components/MonthlyExpenseManager.jsx`。

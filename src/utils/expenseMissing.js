@@ -16,6 +16,11 @@ export const REF_MONTHS = ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05'
 export const REF_LABEL = '2026 上半年'
 export const REGULAR_MIN_MONTHS = 3
 
+/** 已經停用的費用：from 起的月份不再比對（之前的月份與既有的費用記錄不受影響） */
+export const STOPPED_ITEMS = [
+  { label: '震旦影印機計張費', from: '2026-10' },   // 已退租，最後一筆是 2026-09
+]
+
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0 }
 const amountOf = (i) => (num(i.count) > 0 && num(i.unitCost) > 0 ? num(i.count) * num(i.unitCost) : num(i.amount))
 
@@ -63,7 +68,8 @@ export function referenceItems(expenses, refMonths = REF_MONTHS) {
  *   occasional 偶爾項目裡這個月沒有的；uploaded 固定項目裡已上傳的；missingAvg 還沒上傳的月平均合計。
  */
 export function checkMonth(expenses, month, refMonths = REF_MONTHS) {
-  const refs = referenceItems(expenses, refMonths)
+  const stopped = new Set(STOPPED_ITEMS.filter(x => month >= x.from).map(x => normalizeLabel(x.label)))
+  const refs = referenceItems(expenses, refMonths).filter(r => !stopped.has(r.key))
   const refKeys = new Set(refs.map(r => r.key))
   const items = validItems(expenses?.[month]).map(i => ({ key: normalizeLabel(i.label), category: i.category || '其他', label: String(i.label).trim() }))
   const keys = new Set(items.map(i => i.key))
