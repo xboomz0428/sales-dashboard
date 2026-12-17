@@ -4,6 +4,7 @@ import { parseMomoFiles, MOMO_LABELS, MOMO_NOTE_PREFIX } from '../utils/momoStat
 import { parseShopeeFiles, SHOPEE_STMT_NOTE_PREFIX, SHOPEE_TAX_ID, SHOPEE_BILLING_NAME } from '../utils/shopeeStatement'
 import { parseHctFiles, HCT_NOTE_PREFIX, HCT_LABEL } from '../utils/hctStatement'
 import AnnualSummary from './AnnualSummary'
+import MissingExpensesPanel from './MissingExpensesPanel'
 import {
   BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis,
   CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -35,6 +36,14 @@ function getColor(cat, allCats) {
 
 // ─── 空白表單 ──────────────────────────────────────────────────────────────
 const EMPTY_FORM = { category: '人事', label: '', count: '', unitCost: '', amount: '', note: '' }
+
+// 這一項費用是從哪一種對帳單匯入的（還沒上傳的費用區塊用來提示改用匯入）
+function statementOf(label) {
+  if (Object.values(MOMO_LABELS).includes(label)) return 'momo對帳單'
+  if (label === '蝦皮 代收轉付服務費（對帳單）') return '蝦皮對帳單'
+  if (label === HCT_LABEL) return '新竹物流對帳單'
+  return ''
+}
 
 function itemAmount(item) {
   if (item.count > 0 && item.unitCost > 0) return item.count * item.unitCost
@@ -448,6 +457,14 @@ export default function MonthlyExpenseManager({ expenses = {}, onSave, invoices 
     setShowAddForm(false)
   }
 
+  // 從「還沒上傳的費用」填入：帶入類別與名稱並打開新增表單，金額由使用者自己填
+  const addFormRef = useRef(null)
+  const handleFillMissing = (ref) => {
+    setAddForm({ ...EMPTY_FORM, category: ref.category, label: ref.label })
+    setShowAddForm(true)
+    setTimeout(() => addFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50)
+  }
+
   const handleDelete = (id) => saveItems(items.filter(i => i.id !== id))
 
   const startEdit = (item) => {
@@ -786,11 +803,21 @@ export default function MonthlyExpenseManager({ expenses = {}, onSave, invoices 
 
       {/* ── 新增表單 ── */}
       {showAddForm && (
-        <ExpenseForm
-          form={addForm} setForm={setAddForm} categories={categories}
-          onSubmit={handleAdd} onCancel={() => setShowAddForm(false)} submitLabel="新增"
-        />
+        <div ref={addFormRef}>
+          <ExpenseForm
+            form={addForm} setForm={setAddForm} categories={categories}
+            onSubmit={handleAdd} onCancel={() => setShowAddForm(false)} submitLabel="新增"
+          />
+        </div>
       )}
+
+      {/* ── 還沒上傳的費用（參考 2026 上半年）── */}
+      <MissingExpensesPanel
+        expenses={expenses} month={currentMonth}
+        currentYM={`${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`}
+        getColor={(c) => getColor(c, categories)} statementOf={statementOf}
+        onFill={handleFillMissing} onGoMonth={setCurrentMonth}
+      />
 
       {/* ── KPI 卡片 ── */}
       {items.length > 0 && (
